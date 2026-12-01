@@ -1,6 +1,6 @@
 export type Role = "manager" | "operator" | "viewer";
 export type View =
-  "overview" | "inventory" | "invoices" | "movements" | "access";
+  "operations" | "overview" | "inventory" | "invoices" | "movements" | "access";
 
 export type AppUser = {
   user_id: string;
@@ -137,6 +137,7 @@ export type InvoiceSummary = {
 };
 
 export type InvoiceListItem = {
+  coverage?: string;
   id: string;
   invoice_number: string | null;
   invoice_series: string | null;

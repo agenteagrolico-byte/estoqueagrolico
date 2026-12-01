@@ -61,6 +61,7 @@ import type {
   StockStatus,
   View,
 } from "./types";
+import Operations from "./Operations";
 import InvoiceCenter from "./InvoiceCenter";
 import {
   exportInventoryPdf,
@@ -480,39 +481,37 @@ function InventoryApp({
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
   const [toast, setToast] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    if (demoMode) {
-      setData(getDemoDashboard(search, status, page, 12, sortBy, sortDirection));
-      setMovements(getDemoMovements(search));
-      setLoading(false);
-      return;
-    }
-    const [dashboardResult, movementResult] = await Promise.all([
-      supabase!.rpc("agrolico_inventory_dashboard_v2", {
-        p_search: search,
-        p_status: status,
-        p_page: page,
-        p_page_size: 12,
-        p_sort_by: sortBy,
-        p_sort_direction: sortDirection,
-      }),
-      supabase!.rpc("agrolico_inventory_movements_v1", {
-        p_search: search,
-        p_limit: 80,
-      }),
-    ]);
-    if (dashboardResult.error) setToast(dashboardResult.error.message);
-    else setData(dashboardResult.data as DashboardData);
-    if (!movementResult.error)
-      setMovements((movementResult.data ?? []) as Movement[]);
-    setLoading(false);
-  }, [demoMode, page, search, sortBy, sortDirection, status]);
-
+  const [revision, setRevision] = useState(0);
+  const load = useCallback(() => setRevision(value => value + 1), []);
+  const needsInventory = view === "overview" || view === "inventory";
+  const needsMovements = view === "overview" || view === "movements";
   useEffect(() => {
-    const timer = setTimeout(load, 220);
-    return () => clearTimeout(timer);
-  }, [load]);
+    if (!needsInventory) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const result = demoMode
+          ? { data: getDemoDashboard(search, status, page, 12, sortBy, sortDirection), error: null }
+          : await supabase!.rpc("agrolico_inventory_dashboard_v2", { p_search: search, p_status: status, p_page: page, p_page_size: 12, p_sort_by: sortBy, p_sort_direction: sortDirection });
+        if (current && result.error) setToast(result.error.message);
+        else if (current) setData(result.data as DashboardData);
+      } finally { if (current) setLoading(false); }
+    }, 220);
+    return () => { current = false; clearTimeout(timer); };
+  }, [needsInventory, demoMode, search, status, page, sortBy, sortDirection, revision]);
+  useEffect(() => {
+    if (!needsMovements) return;
+    let current = true;
+    const timer = setTimeout(async () => {
+      const result = demoMode
+        ? {data: getDemoMovements(search), error: null}
+        : await supabase!.rpc("agrolico_inventory_movements_v1", {p_search: search, p_limit: 80});
+      if (current && result.error) setToast(result.error.message);
+      else if (current) setMovements(result.data ?? []);
+    }, 220);
+    return () => { current = false; clearTimeout(timer); };
+  }, [needsMovements, demoMode, search, revision]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 4500);
@@ -633,7 +632,7 @@ function InventoryApp({
   }
 
   const title =
-    view === "overview"
+    view === "operations" ? "Operações" : view === "overview"
       ? "Visão geral"
       : view === "inventory"
         ? "Estoque"
@@ -653,6 +652,7 @@ function InventoryApp({
           </div>
         </div>
         <nav aria-label="Navegação principal">
+          <NavButton active={view === "operations"} icon={<ClipboardList />} label="Operações" onClick={() => setView("operations")} />
           <NavButton
             active={view === "overview"}
             icon={<LayoutDashboard />}
@@ -721,7 +721,7 @@ function InventoryApp({
             >
               <RefreshCw className={loading ? "spin" : ""} />
             </button>
-            {canWrite && view !== "invoices" && view !== "access" && (
+            {canWrite && view !== "operations" && view !== "invoices" && view !== "access" && (
               <button
                 className="primary-button"
                 onClick={() => {
@@ -736,7 +736,7 @@ function InventoryApp({
           </div>
         </header>
 
-        {view !== "access" && view !== "invoices" && (
+        {view !== "operations" && view !== "access" && view !== "invoices" && (
           <div className="search-row">
             <div className="search-box">
               <Search />
@@ -786,7 +786,7 @@ function InventoryApp({
           </div>
         )}
 
-        {loading && !data ? (
+        {needsInventory && loading && !data ? (
           <ContentSkeleton />
         ) : (
           <>
@@ -815,8 +815,9 @@ function InventoryApp({
                 onSort={changeSort}
               />
             )}
+            {view === "operations" && <Operations writable={canWrite} demo={demoMode} revision={revision} />}
             {view === "invoices" && (
-              <InvoiceCenter
+              <InvoiceCenter key={revision}
                 user={user}
                 demoMode={demoMode}
                 onToast={setToast}
@@ -899,6 +900,7 @@ function MobileDock({
     primary?: boolean;
   }[] = [
     { view: "overview", label: "Início", icon: <LayoutDashboard /> },
+    { view: "operations", label: "Operações", icon: <ClipboardList /> },
     { view: "invoices", label: "Notas", icon: <FileText /> },
     { view: "inventory", label: "Estoque", icon: <Boxes />, primary: true },
     { view: "movements", label: "Histórico", icon: <ClipboardList /> },
@@ -1036,6 +1038,7 @@ function Overview({
             <div>
               <p className="eyebrow">Fila de atenção</p>
               <h2>O que pede ação</h2>
+              <button className="secondary-button" onClick={() => onNavigate("operations")}>Abrir pendências</button>
             </div>
             <span className="count-badge">{alertItems.length}</span>
           </header>

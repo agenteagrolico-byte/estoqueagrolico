@@ -1,0 +1,69 @@
+"""Run against a local Vite server. Every Supabase request is intercepted."""
+import base64
+import json
+import os
+import re
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright, expect
+
+base = os.getenv("TEST_APP_URL", "http://127.0.0.1:4187")
+assert urlparse(base).hostname in ("localhost", "127.0.0.1")
+env = (Path(__file__).resolve().parents[1] / ".env.local").read_text()
+project = urlparse(re.search(r"^VITE_SUPABASE_URL=(.*)$", env, re.M)[1].strip().strip('"')).hostname.split(".")[0]
+expiry = int(time.time()) + 3600
+user = {"id":"10000000-0000-4000-8000-000000000001","email":"test@example.test","aud":"authenticated"}
+def encode(obj):
+    return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+token = encode({"alg":"HS256","typ":"JWT"})+"."+encode({"sub":user["id"],"exp":expiry,"iat":expiry-3600,"role":"authenticated"})+".dGVzdA"
+session = {"access_token":token,"refresh_token":"local-test","user":user,"token_type":"bearer","expires_at":expiry,"expires_in":3600}
+lot = {"id":"fixture","name":"Roundup Original","description":"Roundup","qty":7,"unit":"UN","liters":140,"kg":None,"volume":20,"mass":None,"packaged":True,"nf":"12.543","original":"ROUNDUP GL","presentation":"Galão"}
+line = {"row":1,"name":"Roundup","recipe":"1260","pending":{"name":"Roundup","quantity":2,"unit":"L","reason":"Vínculo pendente"},"lots":[]}
+book = {"id":"book","request":"req","editable":True,"operation":"Aplicação teste","status":"blocked","lines":[line],"blockers":[]}
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    for width, role in [(1280,"manager"),(390,"viewer")]:
+        page = browser.new_page(viewport={"width":width,"height":850},service_workers="block")
+        page.set_default_timeout(8000)
+        errors, writes = [], []
+        page.on("pageerror", lambda e:errors.append(str(e)))
+        page.add_init_script(f"sessionStorage.setItem('sb-{project}-auth-token',{json.dumps(json.dumps(session))});")
+        def serve(route):
+            url = urlparse(route.request.url)
+            if url.hostname in ("127.0.0.1","localhost"):
+                return route.continue_()
+            rpc = url.path.split("/")[-1]
+            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_panel_delivery_v1":{"received":1,"sent":1,"prepared":1,"open":[]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if rpc == "agrolico_ops_resolve_v1":
+                writes.append(route.request.post_data_json["p"])
+                result = {"message":"Correção registrada"}
+            route.fulfill(json=result if result is not None else {}, status=200 if result is not None else 404)
+        page.route("**/*",serve)
+        page.goto(base)
+        page.get_by_role("button",name="Operações",exact=True).click()
+        expect(page.get_by_text("Vínculo pendente")).to_be_visible()
+        if role=="manager":
+            page.get_by_text("Resolver linha",exact=True).click()
+            page.get_by_label("Lote de origem").select_option("fixture")
+            page.get_by_label("Evidência da correção").fill("NF 12.543")
+            page.get_by_text("Aplicar correção",exact=True).click()
+            expect(page.get_by_role("status").filter(has_text="Correção registrada")).to_be_visible()
+            assert writes[0]["row"]==1 and writes[0]["stock_id"]=="fixture"
+        else:
+            expect(page.get_by_text("Resolver linha",exact=True)).to_have_count(0)
+        page.get_by_role("button",name="Produtos",exact=True).click()
+        page.get_by_label("Pesquisar nas operações").fill("12.543")
+        page.get_by_text("Roundup Original · 140 L",exact=False).click()
+        expect(page.get_by_text("7 UN · 20 L por embalagem")).to_be_visible()
+        page.get_by_role("button",name="Cadernos",exact=True).click()
+        page.locator("summary").filter(has_text="Aplicação teste").click()
+        expect(page.get_by_text("Receituário 1260")).to_be_visible()
+        page.get_by_role("button",name="Entregas",exact=True).click()
+        expect(page.get_by_text("1 mensagens recebidas",exact=False)).to_be_visible()
+        assert not errors,errors
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.close()
+    browser.close()
+print("OK: operações, vínculo, busca fiscal, conversão, caderno, entregas e permissões em desktop e celular")

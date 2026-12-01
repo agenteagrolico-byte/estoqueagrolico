@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -247,7 +247,9 @@ export default function InvoiceCenter({
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
+  const generation = useRef(0);
   const load = useCallback(async () => {
+    const request = ++generation.current;
     setLoading(true);
     if (demoMode) {
       setData(demoInvoiceList(search, status, page));
@@ -255,7 +257,7 @@ export default function InvoiceCenter({
       return;
     }
     const { data: result, error } = await supabase!.rpc(
-      "agrolico_inventory_invoices_v1",
+      "agrolico_inventory_invoices_v2",
       {
         p_search: search,
         p_status: status,
@@ -263,14 +265,16 @@ export default function InvoiceCenter({
         p_page_size: 20,
       },
     );
+    if (request !== generation.current) return;
     if (error) onToast(error.message);
     else setData(result as InvoiceListData);
     setLoading(false);
   }, [demoMode, onToast, page, search, status]);
 
   useEffect(() => {
+    const invalidate = () => { generation.current += 1; };
     const timer = setTimeout(load, 220);
-    return () => clearTimeout(timer);
+    return () => { invalidate(); clearTimeout(timer); };
   }, [load]);
 
   return (
@@ -509,7 +513,7 @@ function InvoiceRow({
               ? date.format(new Date(`${invoice.issued_on}T12:00:00`))
               : "Sem data"}
           </small>
-          <small>{invoice.item_count} itens</small>
+          <small>{invoice.stocked_item_count}/{invoice.item_count} com entrada · {invoice.coverage ?? "A conferir"}</small>
           <b>
             {invoice.invoice_total == null
               ? "Sem valor"
@@ -547,7 +551,7 @@ function InvoiceRow({
       <td data-label="Itens">
         <strong>{invoice.item_count}</strong>
         <small className="table-subline">
-          {invoice.stocked_item_count} no estoque
+          {invoice.stocked_item_count}/{invoice.item_count} com entrada · {invoice.coverage ?? "A conferir"}
         </small>
       </td>
       <td data-label="Valor">
