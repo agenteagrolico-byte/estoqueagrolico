@@ -55,6 +55,7 @@ export type StockItem = {
 };
 
 export type Summary = {
+  unpriced_count?: number;
   sku_count: number;
   lot_count: number;
   inventory_value: number;

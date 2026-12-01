@@ -1,3 +1,4 @@
+import { downloadDocument } from "./lib/download-document";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -793,18 +794,12 @@ function InvoiceReviewModal({
       setError("No modo demonstração o documento original não é aberto.");
       return;
     }
-    const tab = window.open("", "_blank");
-    if (tab) tab.opener = null;
-    const { data, error: signedError } = await supabase!.storage
-      .from(source.bucket)
-      .createSignedUrl(source.object_path, 300);
-    if (signedError || !data?.signedUrl) {
-      tab?.close();
-      setError(signedError?.message || "Não foi possível abrir o documento.");
-      return;
+    try {
+      setError("");
+      await downloadDocument(source);
+    } catch(err) {
+      setError(err instanceof Error ? err.message : "Falha ao baixar o arquivo.");
     }
-    if (tab) tab.location.href = data.signedUrl;
-    else window.location.assign(data.signedUrl);
   }
 
   return (

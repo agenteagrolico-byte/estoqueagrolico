@@ -306,6 +306,7 @@ export function getDemoDashboard(
       );
     const statusMatches =
       filter === "all" ||
+      (filter === "unpriced" && item.status !== "archived" && (!item.unit_price || !item.sale_unit_price)) ||
       (filter === "active"
         ? item.status !== "archived"
         : item.status === filter);
@@ -339,6 +340,7 @@ export function getDemoDashboard(
   const start = (page - 1) * pageSize;
   return {
     summary: {
+      unpriced_count: active.filter(item=>!item.unit_price || !item.sale_unit_price).length,
       sku_count: new Set(
         active
           .filter((item) => item.quantity > 0)

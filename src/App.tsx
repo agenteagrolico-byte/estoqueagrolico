@@ -1,3 +1,4 @@
+import { downloadDocument } from "./lib/download-document";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -186,8 +187,9 @@ function App() {
       window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpiredSession);
   }, [demoMode, expireSession]);
 
+  const sessionUserId = session?.user.id;
   useEffect(() => {
-    if (!session || !supabase) {
+    if (!sessionUserId || !supabase) {
       setAppUser(null);
       return;
     }
@@ -215,7 +217,7 @@ function App() {
     return () => {
       active = false;
     };
-  }, [expireSession, session]);
+  }, [expireSession, sessionUserId]);
 
   if (demoMode)
     return (
@@ -774,6 +776,7 @@ function InventoryApp({
                   }}
                 >
                   <option value="active">Itens ativos</option>
+                  <option value="unpriced">Custo ou venda a informar</option>
                   <option value="all">Todos</option>
                   <option value="low">Estoque baixo</option>
                   <option value="expiring">Vencendo</option>
@@ -956,14 +959,14 @@ function Overview({
         <Metric
           label="Custo em estoque"
           value={money.format(data.summary.inventory_value)}
-          detail={`${data.summary.lot_count} lotes ativos`}
+          detail={data.summary.unpriced_count ? `Valor parcial · ${data.summary.unpriced_count} lotes com preço pendente` : `${data.summary.lot_count} lotes ativos`}
           icon={<CircleDollarSign />}
           tone="dark"
         />
         <Metric
           label="Valor de venda"
           value={money.format(data.summary.sale_inventory_value)}
-          detail={`Margem potencial ${money.format(data.summary.sale_inventory_value - data.summary.inventory_value)}`}
+          detail={`${data.summary.unpriced_count ? "Valores parciais · " : ""}Margem potencial ${money.format(data.summary.sale_inventory_value - data.summary.inventory_value)}`}
           icon={<ArrowUpRight />}
         />
         <Metric
@@ -1221,13 +1224,13 @@ function InventoryTable({
                   )}
                 </td>
                 <td data-label="Custo unit.">
-                  {money.format(item.unit_price)}
+                  {item.unit_price > 0 ? money.format(item.unit_price) : canWrite ? <button className="document-link" onClick={() => onEdit(item)}>Informar custo</button> : "Não informado"}
                 </td>
                 <td data-label="Preço de venda">
-                  <strong>{money.format(item.sale_unit_price)}</strong>
+                  <strong>{item.sale_unit_price > 0 ? money.format(item.sale_unit_price) : "Não informado"}</strong>
                 </td>
                 <td data-label="Valor de venda">
-                  <strong>{money.format(item.sale_line_total)}</strong>
+                  <strong>{item.sale_unit_price > 0 ? money.format(item.sale_line_total) : "A calcular"}</strong>
                 </td>
                 <td data-label="Data de registro">
                   <span className="registration-date">{dateTime.format(new Date(item.created_at))}</span>
@@ -1238,7 +1241,7 @@ function InventoryTable({
                     onClick={() => onInvoices(item)}
                   >
                     <FileText />
-                    Ver nota
+                    {item.source_type === "NF" ? "Baixar nota" : "Baixar comprovante"}
                   </button>
                 </td>
                 <td data-label="Status">
@@ -1742,8 +1745,8 @@ function ItemModal({
           unit: item.unit,
           batch_number: item.batch_number ?? "",
           expires_on: item.expires_on ?? "",
-          unit_price: String(item.unit_price),
-          sale_unit_price: String(item.sale_unit_price),
+          unit_price: item.unit_price > 0 ? String(item.unit_price) : "",
+          sale_unit_price: item.sale_unit_price > 0 ? String(item.sale_unit_price) : "",
           minimum_quantity: String(item.minimum_quantity),
           location: item.location ?? "",
           notes: item.notes ?? "",
@@ -2162,6 +2165,8 @@ function InvoiceModal({
   const [documents, setDocuments] = useState<InventoryDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [downloading,setDownloading] = useState(false);
+  const [downloadStatus,setDownloadStatus] = useState("");
   const [preview, setPreview] = useState<InventoryDocument | null>(null);
   useEffect(() => {
     let active = true;
@@ -2179,10 +2184,14 @@ function InvoiceModal({
       );
       if (!active) return;
       if (rpcError) setError(rpcError.message);
-      else setDocuments((data ?? []) as InventoryDocument[]);
+      else {
+        const files = (data ?? []) as InventoryDocument[];
+        setDocuments(files);
+        if (files.length === 1) await saveDocument(files[0]);
+      }
       setLoading(false);
     }
-    loadDocuments();
+    void loadDocuments().catch(() => { if(active){setError("Não foi possível consultar os arquivos.");setLoading(false);} });
     return () => {
       active = false;
     };
@@ -2193,18 +2202,20 @@ function InvoiceModal({
       setPreview(document);
       return;
     }
-    const tab = window.open("", "_blank");
-    if (tab) tab.opener = null;
-    const { data, error: signedError } = await supabase!.storage
-      .from(document.bucket)
-      .createSignedUrl(document.object_path, 300);
-    if (signedError || !data?.signedUrl) {
-      tab?.close();
-      setError(signedError?.message || "Não foi possível abrir a nota.");
-      return;
+    await saveDocument(document);
+  }
+
+  async function saveDocument(file: InventoryDocument) {
+    setDownloading(true);
+    setError("");
+    try {
+      await downloadDocument(file);
+      setDownloadStatus("Download iniciado.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao baixar o arquivo.");
+    } finally {
+      setDownloading(false);
     }
-    if (tab) tab.location.href = data.signedUrl;
-    else window.location.assign(data.signedUrl);
   }
 
   return (
@@ -2222,7 +2233,7 @@ function InvoiceModal({
         <header>
           <div>
             <p className="eyebrow">Documentos do estoque</p>
-            <h2 id="invoice-title">Notas do item</h2>
+            <h2 id="invoice-title">{item.source_type === "NF" ? "Arquivos da nota" : "Comprovante de origem"}</h2>
             <p className="modal-subtitle">{item.description}</p>
           </div>
           <button aria-label="Fechar" onClick={onClose}>
@@ -2230,17 +2241,14 @@ function InvoiceModal({
           </button>
         </header>
         <div className="invoice-content">
+          {downloadStatus && <p role="status">{downloadStatus}</p>}
+          {error && <p role="alert">{error}</p>}
           {loading ? (
             <div className="invoice-loading">
               <LoaderCircle className="spin" />
               Buscando documentos...
             </div>
-          ) : error ? (
-            <div className="form-error">
-              <AlertTriangle />
-              {error}
-            </div>
-          ) : documents.length === 0 ? (
+          ) : error && !documents.length ? null : documents.length === 0 ? (
             <EmptyState
               icon={<FileText />}
               label="Nenhuma nota fiscal vinculada a este item."
@@ -2277,10 +2285,10 @@ function InvoiceModal({
                   </div>
                   <button
                     className="secondary-button"
-                    onClick={() => openDocument(document)}
+                    disabled={downloading} onClick={() => openDocument(document)}
                   >
                     <Download />
-                    Abrir nota
+                    {downloading ? "Baixando…" : "Baixar arquivo"}
                   </button>
                 </article>
               ))}

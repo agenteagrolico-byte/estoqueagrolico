@@ -30,12 +30,21 @@ with sync_playwright() as pw:
         errors, writes = [], []
         page.on("pageerror", lambda e:errors.append(str(e)))
         page.add_init_script(f"sessionStorage.setItem('sb-{project}-auth-token',{json.dumps(json.dumps(session))});")
+        attachment = {"id":"doc","bucket":"agrolico-nfs","object_path":"nf.pdf","file_name":"NF-12543.pdf","mime_type":"application/pdf","source":"nota_fiscal","created_at":"2026-12-01T10:00:00Z"}
+        files = [attachment]
+        stock = {"stock_item_id":"fixture","description":"Produto teste","quantity":2,"unit":"L","status":"ok","source_type":"NF","minimum_quantity":0,"created_at":"2026-12-01T10:00:00Z","unit_price":0,"sale_unit_price":0}
         def serve(route):
             url = urlparse(route.request.url)
             if url.hostname in ("127.0.0.1","localhost"):
                 return route.continue_()
             rpc = url.path.split("/")[-1]
             result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_panel_delivery_v1":{"received":1,"sent":1,"prepared":1,"open":[]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if "/storage/v1/object/" in url.path:
+                return route.fulfill(content_type="application/pdf",body=b"%PDF-1.4 fixture")
+            if rpc=="agrolico_inventory_dashboard_v2":
+                result={"summary":{"lot_count":1,"unpriced_count":1,"sku_count":1,"inventory_value":0,"sale_inventory_value":0,"expiring_count":0,"expired_count":0,"low_count":0,"out_count":0},"items":[stock],"total":1,"page":1,"page_count":1}
+            if rpc=="agrolico_inventory_documents_v1":
+                result=files
             if rpc == "agrolico_ops_resolve_v1":
                 writes.append(route.request.post_data_json["p"])
                 result = {"message":"Correção registrada"}
@@ -45,14 +54,14 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Operações",exact=True).click()
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
         if role=="manager":
-            page.get_by_text("Resolver linha",exact=True).click()
+            page.get_by_text("Escolher lote de origem",exact=True).click()
             page.get_by_label("Lote de origem").select_option("fixture")
             page.get_by_label("Evidência da correção").fill("NF 12.543")
             page.get_by_text("Aplicar correção",exact=True).click()
             expect(page.get_by_role("status").filter(has_text="Correção registrada")).to_be_visible()
             assert writes[0]["row"]==1 and writes[0]["stock_id"]=="fixture"
         else:
-            expect(page.get_by_text("Resolver linha",exact=True)).to_have_count(0)
+            expect(page.get_by_text("Escolher lote de origem",exact=True)).to_have_count(0)
         page.get_by_role("button",name="Produtos",exact=True).click()
         page.get_by_label("Pesquisar nas operações").fill("12.543")
         page.get_by_text("Roundup Original · 140 L",exact=False).click()
@@ -62,8 +71,25 @@ with sync_playwright() as pw:
         expect(page.get_by_text("Receituário 1260")).to_be_visible()
         page.get_by_role("button",name="Entregas",exact=True).click()
         expect(page.get_by_text("1 mensagens recebidas",exact=False)).to_be_visible()
+        page.get_by_role("button",name=re.compile(r"^Estoque(?:$|[, 0-9])")).first.click()
+        expect(page.get_by_text("A calcular",exact=True)).to_be_visible()
+        with page.expect_download() as downloaded:
+            page.get_by_role("button", name="Baixar nota").click()
+        assert downloaded.value.suggested_filename=="NF-12543.pdf"
+        assert downloaded.value.path().read_bytes()==b"%PDF-1.4 fixture"
+        expect(page.get_by_role("dialog")).to_be_visible()
+        page.get_by_role("button",name="Fechar",exact=True).click()
+        files.append({**attachment,"id":"doc2","file_name":"pagina-2.pdf"})
+        page.get_by_role("button",name="Baixar nota").click()
+        expect(page.get_by_role("button",name="Baixar arquivo")).to_have_count(2)
+        with page.expect_download() as second:
+            page.get_by_role("button",name="Baixar arquivo").nth(1).click()
+        assert second.value.suggested_filename=="pagina-2.pdf"
+        page.get_by_role("button",name="Fechar",exact=True).click()
+        expect(page.get_by_text("Itens e lotes",exact=True)).to_be_visible()
+        assert len(page.context.pages)==1
         assert not errors,errors
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width,page.evaluate("Array.from(document.querySelectorAll('*')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,14).map(e=>[e.tagName,e.className,e.clientWidth])"))
         page.close()
     browser.close()
 print("OK: operações, vínculo, busca fiscal, conversão, caderno, entregas e permissões em desktop e celular")
