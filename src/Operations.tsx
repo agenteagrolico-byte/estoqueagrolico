@@ -21,6 +21,10 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
   const [tab,setTab]=useState("Pendências");
   const [query,setQuery]=useState("");
   const [selection,setSelection]=useState<Selection|null>(null);
+  const [removal,setRemoval]=useState<{book:Book;line:Line}|null>(null);
+  const [reason,setReason]=useState("");
+  const [removing,setRemoving]=useState(false);
+  const [removalError,setRemovalError]=useState("");
   const [delivery,setDelivery]=useState<{received:number;prepared:number;sent:number;waiting_hours:number|null;with_reply_correction:number;open:{id:string;state:string;attempts:number;last_error:string|null}[]}|null>(null);
   const [refresh,setRefresh]=useState(0);
   const [photo,setPhoto]=useState<{id:string;url:string}|null>(null);
@@ -52,6 +56,21 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     if(res.error)setError(res.error.message);else{setNotice(res.data.message);setRefresh(v=>v+1);}
   }
   const lots=data?.lots??[];
+  async function removeLine(event:FormEvent){
+    event.preventDefault();
+    if(!removal || !reason || removing)return;
+    setRemoving(true);
+    setRemovalError("");
+    try{
+      const {book,line}=removal;
+      const res=await supabase!.rpc("agrolico_panel_ignore_notebook_line_v1",{p_request:book.request,p_row:line.row,p_reason:reason});
+      if(res.error || !res.data?.ignored)throw new Error(res.error?.message || "Não foi possível excluir a linha.");
+      setRemoval(null);
+      setNotice(`Linha ${line.row} excluída das pendências.`);
+      setRefresh(v=>v+1);
+    }catch(e){setRemovalError(e instanceof Error?e.message:String(e));}
+    finally{setRemoving(false);}
+  }
   const books=data?.books??[];
   const groups=new Map<string,Lot[]>();
   for(const lot of lots){
@@ -70,7 +89,10 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     <span>{amount?number(amount.quantity)+" "+(amount.unit??""):line.calculations} · {line.ignored ? "Desconsiderado para baixa":line.posted || line.lots?.length ? "Baixa registrada":line.pending?"Aplicação registrada · entrada a conciliar":problem?"Em revisão":"Extraído"}</span>
     {line.pending?.reason && !problem && <small>{line.pending.reason}</small>}{line.recipe && <small>Receituário {line.recipe}</small>}{problem && <small>{problem}</small>}
     {line.lots?.map((l,i)=><small key={i}>{l.nf?"NF "+l.nf:"Cadastro avulso"} · {l.batch || "Sem lote informado"} · {number(l.quantity)} {l.unit}</small>)}</div>
-    {writable && b.editable && b.status==="blocked" && !line.ignored && !line.posted && <button className="secondary-button" onClick={()=>setSelection({book:b,line})}>Escolher lote de origem</button>}</div>;
+    {writable && b.status==="blocked" && !line.ignored && !line.posted && !line.lots?.length && <div>
+      {b.editable && <button className="secondary-button" onClick={()=>setSelection({book:b,line})}>Escolher lote de origem</button>}
+      {tab==="Pendências" && <button className="secondary-button" onClick={()=>{setRemoval({book:b,line});setReason("");setRemovalError("");}}>Excluir linha</button>}
+    </div>}</div>;
   }
   return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos","Produtos","Entregas"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");}}>{t}</button>)}</nav>
   {error && <p role="alert">{error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}{notice && <p role="status">{notice}</p>}
@@ -87,7 +109,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     {books.some(b=>b.status==="blocked" && !b.editable) && <details><summary>Revisar cadernos antigos ({books.filter(b=>b.status==="blocked" && !b.editable).length})</summary>
       <p>Abra um caderno e confira as anotações antes de autorizar a baixa dos produtos encontrados.</p>
       {books.filter(b=>b.status==="blocked" && !b.editable).map(b=><details key={b.id}><summary>{title(b)}</summary>
-        {b.lines.map(l=>bookRow(b,l))}{b.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
+        {b.lines.filter(l=>!l.ignored).map(l=>bookRow(b,l))}{b.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
         {b.photo && <button onClick={()=>void openPhoto(b)}>Consultar foto</button>}{photo?.id===b.id && <img src={photo.url} alt="Caderno de campo original"/>}
         {writable && <button className="secondary-button" onClick={()=>void reviewLegacy(b)}>Reavaliar este caderno</button>}
       </details>)}</details>}
@@ -106,6 +128,17 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     return <details key={id}><summary>{ls[0].name} · {[...totals].map(([u,n])=>number(n)+" "+u).join(" + ")} · {ls.length} lote(s)</summary>{ls.map(l=>lotRow(l))}</details>;
   })}{!groups.size && <p>Nenhum produto cadastrado.</p>}</>}
   {selection && data && <Resolution selection={selection} lots={lots} close={()=>setSelection(null)} done={s=>{setSelection(null);setNotice(s);setRefresh(v=>v+1);}}/>}
+  {removal && <div className="modal-backdrop"><section className="modal ops" role="dialog" aria-modal="true" aria-label="Excluir linha"><form onSubmit={removeLine}>
+    <h2>Excluir linha {removal.line.row} das pendências?</h2>
+    <p>{removal.line.name || "Produto sem nome"} · {title(removal.book)}</p>
+    <p>A linha ficará no histórico como desconsiderada para baixa.</p>
+    <label>Motivo da exclusão<select required value={reason} onChange={e=>setReason(e.target.value)}>
+      <option value="">Selecione o motivo</option>{["Linha em branco","Anotação incorreta","Produto ignorado por solicitação"].map(v=><option key={v}>{v}</option>)}
+    </select></label>
+    {removalError && <p role="alert">{removalError}</p>}
+    <button className="primary-button" disabled={!reason || removing}>{removing?"Excluindo…":"Confirmar exclusão"}</button>
+    <button type="button" className="secondary-button" disabled={removing} onClick={()=>setRemoval(null)}>Cancelar</button>
+  </form></section></div>}
   </section>;
 }
 

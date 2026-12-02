@@ -25,7 +25,8 @@ book = {"id":"book","request":"req","editable":True,"operation":"Aplicação tes
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
     for width, role in [(1280,"manager"),(390,"viewer")]:
-        book["lines"] = [line]
+        blank = {"row":2,"name":None,"posted":None,"pending":None}
+        book["lines"] = [line,blank]
         page = browser.new_page(viewport={"width":width,"height":850},service_workers="block")
         page.set_default_timeout(8000)
         errors, writes = [], []
@@ -46,19 +47,30 @@ with sync_playwright() as pw:
                 result={"summary":{"lot_count":1,"unpriced_count":1,"sku_count":1,"inventory_value":0,"sale_inventory_value":0,"expiring_count":0,"expired_count":0,"low_count":0,"out_count":0},"items":[stock],"total":1,"page":1,"page_count":1}
             if rpc=="agrolico_inventory_documents_v1":
                 result=files
+            if rpc == "agrolico_panel_ignore_notebook_line_v1":
+                assert route.request.post_data_json == {"p_request":"req","p_row":2,"p_reason":"Linha em branco"}
+                blank["ignored"] = True
+                result = {"ignored":True}
             if rpc == "agrolico_ops_resolve_v1":
                 writes.append(route.request.post_data_json["p"])
                 if len(writes) == 1:
                     result = {"line_status":"pending","message":"Saldo insuficiente no lote escolhido.","lines":{}}
                 else:
                     result = {"line_status":"posted","message":"Correção registrada","lines":{"1":{"movement_id":"movement"}}}
-                    book["lines"] = [{**line,"posted":{**line["pending"],"movement_id":"movement"},"pending":None}]
+                    book["lines"] = [{**line,"posted":{**line["pending"],"movement_id":"movement"},"pending":None},blank]
             route.fulfill(json=result if result is not None else {}, status=200 if result is not None else 404)
         page.route("**/*",serve)
         page.goto(base)
         page.get_by_role("button",name="Operações",exact=True).click()
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
         if role=="manager":
+            blank_row = page.locator(".ops-row").filter(has_text="Produto a identificar")
+            blank_row.get_by_role("button",name="Excluir linha").click()
+            page.get_by_role("button",name="Cancelar").click()
+            blank_row.get_by_role("button",name="Excluir linha").click()
+            page.get_by_label("Motivo da exclusão").select_option("Linha em branco")
+            page.get_by_role("button",name="Confirmar exclusão").click()
+            expect(blank_row).to_have_count(0)
             page.get_by_text("Escolher lote de origem",exact=True).click()
             page.get_by_label("Lote de origem").select_option("fixture")
             page.get_by_label("Evidência da correção").fill("NF 12.543")
@@ -73,6 +85,7 @@ with sync_playwright() as pw:
             expect(page.get_by_role("status").filter(has_text="Correção registrada")).to_be_visible()
             assert writes[0]["row"]==1 and writes[0]["stock_id"]=="fixture"
         else:
+            expect(page.get_by_role("button",name="Excluir linha")).to_have_count(0)
             expect(page.get_by_text("Escolher lote de origem",exact=True)).to_have_count(0)
         page.get_by_role("button",name="Produtos",exact=True).click()
         page.get_by_label("Pesquisar nas operações").fill("12.543")
@@ -81,6 +94,8 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Cadernos",exact=True).click()
         page.locator("summary").filter(has_text="Aplicação teste").click()
         expect(page.get_by_text("Receituário 1260")).to_be_visible()
+        if role=="manager":
+            expect(page.get_by_text("Desconsiderado para baixa",exact=False)).to_be_visible()
         page.get_by_role("button",name="Entregas",exact=True).click()
         expect(page.get_by_text("1 mensagens recebidas",exact=False)).to_be_visible()
         page.get_by_role("button",name=re.compile(r"^Estoque(?:$|[, 0-9])")).first.click()
