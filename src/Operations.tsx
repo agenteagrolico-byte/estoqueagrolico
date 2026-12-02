@@ -10,6 +10,7 @@ type Selection = {lot:Lot; task?:"size"|"name"} | {book:Book;line:Line};
 const number = (n:number) => n.toLocaleString("pt-BR",{maximumFractionDigits:4});
 const key = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
 const pendingSize = (lot:Lot) => lot.packaged && lot.volume == null && lot.mass == null && lot.qty > 0;
+const lineBlocker = (book:Book,row:number) => book.blockers?.find(message=>new RegExp("^Linha "+row+"(?:\\D|$)").test(message));
 const title = (b:Book) => [b.operation || "Caderno de campo",b.day?.split("-").reverse().join("/"),b.farm].filter(Boolean).join(" · ");
 const demoData:Snapshot={books:[],lots:[]};
 
@@ -64,7 +65,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
   }
   function bookRow(b:Book,line:Line){
     const amount=line.posted??line.pending;
-    const problem=b.blockers?.find(x=>new RegExp("^Linha "+line.row+"(?:\\D|$)").test(x));
+    const problem=lineBlocker(b,line.row);
     return <div className="ops-row" key={line.row}><div><strong>{amount?.name || line.name || "Produto a identificar"}</strong>
     <span>{amount?number(amount.quantity)+" "+(amount.unit??""):line.calculations} · {line.ignored ? "Desconsiderado para baixa":line.posted || line.lots?.length ? "Baixa registrada":line.pending?"Aplicação registrada · entrada a conciliar":problem?"Em revisão":"Extraído"}</span>
     {line.pending?.reason && !problem && <small>{line.pending.reason}</small>}{line.recipe && <small>Receituário {line.recipe}</small>}{problem && <small>{problem}</small>}
@@ -119,6 +120,8 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
   const [evidence,setEvidence]=useState("");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+  const blocker="line" in selection ? lineBlocker(selection.book,selection.line.row) : undefined;
+  const needsTotal=!!blocker && /leituras diferentes|quantidade total ausente|unidades diferentes ou incompletas/i.test(blocker);
   const others=reference&&reference.issuer&&reference.code&&(reference.presentation||reference.volume||reference.mass)?lots.filter(l=>l.id!==reference.id && l.issuer===reference.issuer && l.code===reference.code && l.name===reference.name && l.unit===reference.unit && l.presentation===reference.presentation && l.volume===reference.volume && l.mass===reference.mass):[];
   async function save(event:FormEvent){
     event.preventDefault();if(busy)return;setBusy(true);setError("");
@@ -126,14 +129,19 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
       const p="line" in selection?{kind:"line",request:selection.book.request,row:selection.line.row,stock_id:stock,quantity:amount||null,unit:amount?unit:null,evidence}:{kind:"lots",ids,name:name.trim()||null,size:amount||null,unit,evidence};
       const res=await supabase!.rpc("agrolico_ops_resolve_v1",{p});
       if(res.error)throw res.error;
+      if("line" in selection && !res.data?.lines?.[selection.line.row]?.movement_id){
+        setError(res.data?.message || "A baixa desta linha continua pendente. Confira o lote e o total aplicado.");
+        return;
+      }
       done(res.data.message);
     }catch(e){setError(e && typeof e==="object" && "message" in e?String(e.message):String(e));}finally{setBusy(false);}
   }
   return <div className="modal-backdrop"><section className="modal ops" role="dialog" aria-modal="true" aria-label="Resolver pendência"><form onSubmit={save}>
   <h2>{reference?reference.name:"Escolher lote de origem"}</h2>
   {"line" in selection && <p>{selection.line.name} · {selection.line.pending ? number(selection.line.pending.quantity)+" "+(selection.line.pending.unit??"") : selection.line.calculations} · {title(selection.book)}</p>}
+  {blocker && !error && <p>{blocker}</p>}
   {reference?<><p>Descrição fiscal: {reference.original || reference.description}</p>{task!=="size" && <label>Nome confirmado<input value={name} onChange={e=>setName(e.target.value)}/></label>}</>:<label>Lote de origem<select required value={stock} onChange={e=>setStock(e.target.value)}><option value="">Escolha a entrada</option>{lots.filter(l=>l.qty>0).map(l=><option key={l.id} value={l.id}>{l.name} · {l.nf?"NF "+l.nf:"Avulso"} · {l.batch || l.expiry || "Sem lote"} · {number(l.qty)} {l.unit}</option>)}</select></label>}
-  {(!reference || reference.packaged && task!=="name") && <><label>{reference?"Conteúdo por embalagem":"Corrigir quantidade aplicada, se necessário"}<input type="number" step="any" min="0.000001" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Unidade<select value={unit} onChange={e=>setUnit(e.target.value)}>{(reference?["L","KG"]:["L","KG","UN","GL","BD","BD20","G","ML"]).map(v=><option key={v}>{v}</option>)}</select></label></>}
+  {(!reference || reference.packaged && task!=="name") && <><label>{reference?"Conteúdo por embalagem":needsTotal?"Confirmar quantidade total aplicada":"Corrigir quantidade aplicada, se necessário"}<input type="number" required={needsTotal} step="any" min="0.000001" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Unidade<select value={unit} onChange={e=>setUnit(e.target.value)}>{(reference?["L","KG"]:["L","KG","UN","GL","BD","BD20","G","ML"]).map(v=><option key={v}>{v}</option>)}</select></label></>}
   {!!others.length && <fieldset><legend>Aplicar também a lotes equivalentes</legend>{others.map(l=><label key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setIds(e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id))}/>NF {l.nf} · {l.batch || l.expiry || l.id.slice(0,8)}</label>)}</fieldset>}
   <label>Evidência da correção<input required value={evidence} onChange={e=>setEvidence(e.target.value)} placeholder="Ex.: embalagem confirmada no XML da NF"/></label>
   {error && <p role="alert">{error}</p>}<button className="primary-button" disabled={busy||!evidence.trim()||(reference?!name.trim()&&!amount:!stock)}>{busy?"Registrando…":"Aplicar correção"}</button> <button type="button" className="secondary-button" disabled={busy} onClick={close}>Cancelar</button>

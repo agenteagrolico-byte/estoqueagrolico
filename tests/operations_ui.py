@@ -23,8 +23,9 @@ line = {"row":1,"name":"Roundup","recipe":"1260","pending":{"name":"Roundup","qu
 book = {"id":"book","request":"req","editable":True,"operation":"Aplicação teste","status":"blocked","lines":[line],"blockers":[]}
 
 with sync_playwright() as pw:
-    browser = pw.chromium.launch()
+    browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
     for width, role in [(1280,"manager"),(390,"viewer")]:
+        book["lines"] = [line]
         page = browser.new_page(viewport={"width":width,"height":850},service_workers="block")
         page.set_default_timeout(8000)
         errors, writes = [], []
@@ -47,7 +48,11 @@ with sync_playwright() as pw:
                 result=files
             if rpc == "agrolico_ops_resolve_v1":
                 writes.append(route.request.post_data_json["p"])
-                result = {"message":"Correção registrada"}
+                if len(writes) == 1:
+                    result = {"line_status":"pending","message":"Saldo insuficiente no lote escolhido.","lines":{}}
+                else:
+                    result = {"line_status":"posted","message":"Correção registrada","lines":{"1":{"movement_id":"movement"}}}
+                    book["lines"] = [{**line,"posted":{**line["pending"],"movement_id":"movement"},"pending":None}]
             route.fulfill(json=result if result is not None else {}, status=200 if result is not None else 404)
         page.route("**/*",serve)
         page.goto(base)
@@ -58,6 +63,13 @@ with sync_playwright() as pw:
             page.get_by_label("Lote de origem").select_option("fixture")
             page.get_by_label("Evidência da correção").fill("NF 12.543")
             page.get_by_text("Aplicar correção",exact=True).click()
+            dialog = page.get_by_role("dialog")
+            expect(dialog.get_by_role("alert")).to_have_text("Saldo insuficiente no lote escolhido.")
+            expect(dialog.get_by_label("Lote de origem")).to_have_value("fixture")
+            dialog.get_by_label("Corrigir quantidade").fill("1")
+            dialog.get_by_text("Aplicar correção",exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(page.get_by_text("Escolher lote de origem",exact=True)).to_have_count(0)
             expect(page.get_by_role("status").filter(has_text="Correção registrada")).to_be_visible()
             assert writes[0]["row"]==1 and writes[0]["stock_id"]=="fixture"
         else:
