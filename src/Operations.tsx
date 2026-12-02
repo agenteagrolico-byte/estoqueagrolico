@@ -3,7 +3,7 @@ import { supabase } from "./lib/supabase";
 
 type Lot = { id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean };
 type Amount = {name:string; quantity:number; unit:string; reason?:string};
-type Line = {row:number; name:string|null; recipe:string|null; calculations:string|null; posted:Amount|null; pending:Amount|null; lots:{nf:string|null;batch:string|null;quantity:number;unit:string}[]|null};
+type Line = {row:number; ignored?:boolean; name:string|null; recipe:string|null; calculations:string|null; posted:Amount|null; pending:Amount|null; lots:{nf:string|null;batch:string|null;quantity:number;unit:string}[]|null};
 type Book = {id:string;operation:string|null;day:string|null;farm:string|null;photo:string;request:string|null;status:string|null;editable:boolean;blockers:string[]|null;lines:Line[]};
 type Snapshot = {lots:Lot[];books:Book[]};
 type Selection = {lot:Lot; task?:"size"|"name"} | {book:Book;line:Line};
@@ -66,10 +66,10 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     const amount=line.posted??line.pending;
     const problem=b.blockers?.find(x=>new RegExp("^Linha "+line.row+"(?:\\D|$)").test(x));
     return <div className="ops-row" key={line.row}><div><strong>{amount?.name || line.name || "Produto a identificar"}</strong>
-    <span>{amount?number(amount.quantity)+" "+(amount.unit??""):line.calculations} · {line.posted || line.lots?.length ? "Baixa registrada":line.pending?"Aplicação registrada · entrada a conciliar":problem?"Em revisão":"Extraído"}</span>
+    <span>{amount?number(amount.quantity)+" "+(amount.unit??""):line.calculations} · {line.ignored ? "Desconsiderado para baixa":line.posted || line.lots?.length ? "Baixa registrada":line.pending?"Aplicação registrada · entrada a conciliar":problem?"Em revisão":"Extraído"}</span>
     {line.pending?.reason && !problem && <small>{line.pending.reason}</small>}{line.recipe && <small>Receituário {line.recipe}</small>}{problem && <small>{problem}</small>}
     {line.lots?.map((l,i)=><small key={i}>{l.nf?"NF "+l.nf:"Cadastro avulso"} · {l.batch || "Sem lote informado"} · {number(l.quantity)} {l.unit}</small>)}</div>
-    {writable && b.editable && b.status==="blocked" && !line.posted && <button className="secondary-button" onClick={()=>setSelection({book:b,line})}>Escolher lote de origem</button>}</div>;
+    {writable && b.editable && b.status==="blocked" && !line.ignored && !line.posted && <button className="secondary-button" onClick={()=>setSelection({book:b,line})}>Escolher lote de origem</button>}</div>;
   }
   return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos","Produtos","Entregas"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");}}>{t}</button>)}</nav>
   {error && <p role="alert">{error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}{notice && <p role="status">{notice}</p>}
@@ -80,7 +80,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     {books.filter(b=>b.status==="blocked" && b.editable).map(b=><section key={b.id}>
       <h3>Completar a baixa · {title(b)}</h3>
       <p>Escolha a entrada usada para cada produto abaixo. As linhas já baixadas estão no histórico do caderno.</p>
-      {b.lines.filter(l=>!l.posted).map(l=>bookRow(b,l))}
+      {b.lines.filter(l=>!l.ignored && !l.posted).map(l=>bookRow(b,l))}
       {!b.lines.length && <p>{b.blockers?.join(" ")}</p>}
     </section>)}
     {books.some(b=>b.status==="blocked" && !b.editable) && <details><summary>Revisar cadernos antigos ({books.filter(b=>b.status==="blocked" && !b.editable).length})</summary>
