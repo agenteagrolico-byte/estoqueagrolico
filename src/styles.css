@@ -483,3 +483,12 @@ input, select, textarea { color: #173326; font-size: 14px; }
 .work-queue summary { cursor: pointer; font-weight: 650; }
 .work-queue small { display: block; }
 .work-queue p { margin: 8px 0 12px; }
+
+.notebook-review { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 3fr); gap:20px; align-items:start; }
+.notebook-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 320px),1fr)); gap:20px; }
+.notebook-gallery figure { margin:0; }
+.notebook-gallery figcaption { font-weight:650; margin-bottom:8px; }
+.notebook-photo { min-height:5rem; background:var(--surface, #f5f6f0); border:1px solid var(--line); border-radius:6px; padding:8px; }
+.notebook-photo a { display:block; cursor:zoom-in; }
+.notebook-photo img { width:100%; height:auto; }
+@media (max-width:760px) { .notebook-review { grid-template-columns:minmax(0,1fr); gap:8px; } }

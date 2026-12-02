@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
 
 type Lot = { id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean };
@@ -25,31 +25,18 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
   const [reason,setReason]=useState("");
   const [removing,setRemoving]=useState(false);
   const [removalError,setRemovalError]=useState("");
-  const [delivery,setDelivery]=useState<{received:number;prepared:number;sent:number;waiting_hours:number|null;with_reply_correction:number;open:{id:string;state:string;attempts:number;last_error:string|null}[]}|null>(null);
   const [refresh,setRefresh]=useState(0);
-  const [photo,setPhoto]=useState<{id:string;url:string}|null>(null);
   useEffect(()=>{
     let live=true;
     setError("");
     async function fetchData(){
       if(demo){setData(demoData);return;}
-      const [res,journey]=await Promise.all([supabase!.rpc("agrolico_ops_snapshot_v1"),supabase!.rpc("agrolico_panel_delivery_v1")]);
-      if(live){if(journey.error)setError(journey.error.message);else setDelivery(journey.data);}
+      const res=await supabase!.rpc("agrolico_ops_snapshot_v1");
       if(live){if(res.error)setError(res.error.message);else setData(res.data);}
     }
     void fetchData().catch(e=>{if(live)setError(String(e));});
     return ()=>{live=false;};
   },[demo,revision,refresh]);
-  async function openPhoto(b:Book){
-    const res=await supabase!.storage.from("agrolico-cadernos").createSignedUrl(b.photo,300);
-    if(res.error)setError(res.error.message);else setPhoto({id:b.id,url:res.data.signedUrl});
-  }
-  async function reviewDelivery(id:string){
-    const evidence=window.prompt("Após conferir a conversa, registre a evidência de que esta resposta não foi entregue.");
-    if(!evidence?.trim())return;
-    const res=await supabase!.rpc("agrolico_review_delivery_v1",{p_job:id,p_evidence:evidence});
-    if(res.error)setError(res.error.message);else{setNotice("Resposta recolocada na fila de envio.");setRefresh(v=>v+1);}
-  }
   async function reviewLegacy(b:Book){
     if(!window.confirm("Reavaliar este caderno e dar baixa nas linhas conciliadas com o estoque?"))return;
     const res=await supabase!.rpc("agrolico_ops_resolve_v1",{p:{kind:"legacy",request:b.request,evidence:"Reavaliação do caderno histórico selecionado pelo operador."}});
@@ -72,11 +59,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     finally{setRemoving(false);}
   }
   const books=data?.books??[];
-  const groups=new Map<string,Lot[]>();
-  for(const lot of lots){
-    const id=key(lot.name || lot.description);
-    groups.set(id,[...(groups.get(id)??[]),lot]);
-  }
+  const gallery=books.filter(b=>key(title(b)).includes(key(query)));
   function lotRow(l:Lot,task?:"size"|"name"){
     return <div className="ops-row" key={l.id}><div><strong>{l.name}</strong><small>{[l.nf && "NF "+l.nf,l.batch && "Lote "+l.batch,l.expiry && "Validade "+l.expiry.split("-").reverse().join("/")].filter(Boolean).join(" · ") || "Cadastro avulso"}</small>
     <span>{number(l.qty)} {l.unit}{l.volume ? " · "+number(l.volume)+" L por embalagem" : l.mass ? " · "+number(l.mass)+" kg por embalagem" : ""}</span></div>
@@ -94,7 +77,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
       {tab==="Pendências" && <button className="secondary-button" onClick={()=>{setRemoval({book:b,line});setReason("");setRemovalError("");}}>Excluir linha</button>}
     </div>}</div>;
   }
-  return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos","Produtos","Entregas"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");}}>{t}</button>)}</nav>
+  return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");setNotice("");}}>{t}</button>)}</nav>
   {error && <p role="alert">{error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}{notice && <p role="status">{notice}</p>}
   {!data && !error && <p>Carregando operações…</p>}
   {data && tab==="Pendências" && <div className="work-queue">
@@ -102,15 +85,16 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     {!writable && <p>Seu acesso permite consultar as pendências. Um operador pode resolvê-las.</p>}
     {books.filter(b=>b.status==="blocked" && b.editable).map(b=><section key={b.id}>
       <h3>Completar a baixa · {title(b)}</h3>
-      <p>Escolha a entrada usada para cada produto abaixo. As linhas já baixadas estão no histórico do caderno.</p>
+      <div className="notebook-review"><NotebookPhoto book={b}/><div>
       {b.lines.filter(l=>!l.ignored && !l.posted).map(l=>bookRow(b,l))}
-      {!b.lines.length && <p>{b.blockers?.join(" ")}</p>}
+      {!b.lines.length && <p>{b.blockers?.join(" ")}</p>}</div></div>
     </section>)}
     {books.some(b=>b.status==="blocked" && !b.editable) && <details><summary>Revisar cadernos antigos ({books.filter(b=>b.status==="blocked" && !b.editable).length})</summary>
       <p>Abra um caderno e confira as anotações antes de autorizar a baixa dos produtos encontrados.</p>
       {books.filter(b=>b.status==="blocked" && !b.editable).map(b=><details key={b.id}><summary>{title(b)}</summary>
+        <div className="notebook-review"><NotebookPhoto book={b}/><div>
         {b.lines.filter(l=>!l.ignored).map(l=>bookRow(b,l))}{b.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
-        {b.photo && <button onClick={()=>void openPhoto(b)}>Consultar foto</button>}{photo?.id===b.id && <img src={photo.url} alt="Caderno de campo original"/>}
+        </div></div>
         {writable && <button className="secondary-button" onClick={()=>void reviewLegacy(b)}>Reavaliar este caderno</button>}
       </details>)}</details>}
     {lots.some(l=>l.identity_status==="needs_confirmation") && <details><summary>Confirmar nomes de produtos ({lots.filter(l=>l.identity_status==="needs_confirmation").length})</summary>
@@ -119,14 +103,11 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
       <p>Informe quantos litros ou quilos contém uma embalagem para que o sistema consiga dar baixa na unidade do caderno.</p>{lots.filter(pendingSize).map(l=>lotRow(l,"size"))}</details>}
     {!books.some(b=>b.status==="blocked") && !lots.some(l=>pendingSize(l)||l.identity_status==="needs_confirmation") && <p>Nenhuma pendência de caderno ou cadastro.</p>}
   </div>}
-  {tab==="Entregas" && <><h2>WhatsApp · últimas 24 horas</h2>{delivery ? <><p>{delivery.received} mensagens recebidas · {delivery.prepared} respostas preparadas · {delivery.sent} envios aceitos</p><p>Cadernos com correção por mensagem: {delivery.with_reply_correction} · espera média das conciliações abertas: {delivery.waiting_hours ?? 0} h</p>{delivery.open.map(j=><div className="ops-row" key={j.id}>{j.state==="review"?"Revisar entrega":j.state==="uncertain"?"Verificando na Uazapi":"Na fila"} · {j.attempts} tentativa(s) {j.last_error}{writable && j.state==="review" && <button onClick={()=>void reviewDelivery(j.id)}>Reenviar resposta</button>}</div>)}</>:<p>Sem dados de entrega.</p>}</>}
-  {(tab==="Produtos" || tab==="Cadernos") && <input aria-label="Pesquisar nas operações" placeholder={tab==="Produtos"?"Produto, descrição fiscal ou NF":"Operação, data ou propriedade"} value={query} onChange={e=>setQuery(e.target.value)}/>}
-  {data && tab==="Cadernos" && <>{books.filter(b=>key(title(b)).includes(key(query))).map(b=><details key={b.id}><summary>{title(b)}</summary>{b.photo && <button className="secondary-button" onClick={()=>void openPhoto(b)}>Ver foto original</button>}{photo?.id===b.id && <img src={photo.url} alt="Caderno de campo original"/>}{b.lines.map(l=>bookRow(b,l))}</details>)}{!books.some(b=>key(title(b)).includes(key(query))) && <p>Nenhum caderno encontrado.</p>}</>}
-  {data && tab==="Produtos" && <>{[...groups].filter(([id,ls])=>id.includes(key(query))||ls.some(l=>key([l.original,l.nf,l.description].join(" ")).includes(key(query)))).map(([id,ls])=>{
-    const totals=new Map<string,number>();
-    for(const l of ls){const u=l.liters!=null?"L":l.kg!=null?"KG":l.unit;totals.set(u,(totals.get(u)??0)+(l.liters??l.kg??l.qty));}
-    return <details key={id}><summary>{ls[0].name} · {[...totals].map(([u,n])=>number(n)+" "+u).join(" + ")} · {ls.length} lote(s)</summary>{ls.map(l=>lotRow(l))}</details>;
-  })}{!groups.size && <p>Nenhum produto cadastrado.</p>}</>}
+  {data && tab==="Cadernos" && <>
+    <input aria-label="Pesquisar cadernos" placeholder="Operação, data ou propriedade" value={query} onChange={e=>setQuery(e.target.value)}/>
+    <div className="notebook-gallery">{gallery.map(b=><figure key={b.id}><figcaption>{title(b)}</figcaption><NotebookPhoto book={b}/></figure>)}</div>
+    {!gallery.length && <p>Nenhum caderno encontrado.</p>}
+  </>}
   {selection && data && <Resolution selection={selection} lots={lots} close={()=>setSelection(null)} done={s=>{setSelection(null);setNotice(s);setRefresh(v=>v+1);}}/>}
   {removal && <div className="modal-backdrop"><section className="modal ops" role="dialog" aria-modal="true" aria-label="Excluir linha"><form onSubmit={removeLine}>
     <h2>Excluir linha {removal.line.row} das pendências?</h2>
@@ -140,6 +121,43 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     <button type="button" className="secondary-button" disabled={removing} onClick={()=>setRemoval(null)}>Cancelar</button>
   </form></section></div>}
   </section>;
+}
+
+function NotebookPhoto({book}:{book:Book}){
+  const container=useRef<HTMLDivElement>(null);
+  const [visible,setVisible]=useState(false);
+  const [url,setUrl]=useState("");
+  const [failed,setFailed]=useState(false);
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    if(!container.current)return;
+    const observer=new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)){setVisible(true);observer.disconnect();}
+    },{rootMargin:"200px"});
+    observer.observe(container.current);
+    return ()=>observer.disconnect();
+  },[]);
+  useEffect(()=>{
+    if(!visible || !book.photo)return;
+    let live=true;
+    let objectUrl="";
+    setFailed(false);
+    setUrl("");
+    async function load(){
+      const {data,error}=await supabase!.storage.from("agrolico-cadernos").download(book.photo);
+      if(!live)return;
+      if(error || !data){setFailed(true);return;}
+      objectUrl=URL.createObjectURL(data);
+      setUrl(objectUrl);
+    }
+    void load().catch(()=>{if(live)setFailed(true);});
+    return ()=>{live=false;if(objectUrl)URL.revokeObjectURL(objectUrl);};
+  },[visible,book.photo,attempt]);
+  return <div ref={container} className="notebook-photo">
+    {!book.photo ? <p>Foto original indisponível.</p> : failed ? <p>Não foi possível abrir a foto. <button onClick={()=>setAttempt(n=>n+1)}>Tentar novamente</button></p>
+      : url ? <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Ampliar foto de ${title(book)}`}><img src={url} alt={`Foto original de ${title(book)}`} onError={()=>setFailed(true)}/></a>
+      : <p>Carregando foto…</p>}
+  </div>;
 }
 
 function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];close:()=>void;done:(s:string)=>void}){

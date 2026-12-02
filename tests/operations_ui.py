@@ -20,7 +20,7 @@ token = encode({"alg":"HS256","typ":"JWT"})+"."+encode({"sub":user["id"],"exp":e
 session = {"access_token":token,"refresh_token":"local-test","user":user,"token_type":"bearer","expires_at":expiry,"expires_in":3600}
 lot = {"id":"fixture","name":"Roundup Original","description":"Roundup","qty":7,"unit":"UN","liters":140,"kg":None,"volume":20,"mass":None,"packaged":True,"nf":"12.543","original":"ROUNDUP GL","presentation":"Galão"}
 line = {"row":1,"name":"Roundup","recipe":"1260","pending":{"name":"Roundup","quantity":2,"unit":"L","reason":"Vínculo pendente"},"lots":[]}
-book = {"id":"book","request":"req","editable":True,"operation":"Aplicação teste","status":"blocked","lines":[line],"blockers":[]}
+book = {"id":"book","photo":"teste.png","request":"req","editable":True,"operation":"Aplicação teste","status":"blocked","lines":[line],"blockers":[]}
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
@@ -40,7 +40,9 @@ with sync_playwright() as pw:
             if url.hostname in ("127.0.0.1","localhost"):
                 return route.continue_()
             rpc = url.path.split("/")[-1]
-            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_panel_delivery_v1":{"received":1,"sent":1,"prepared":1,"open":[]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if url.path.endswith("/agrolico-cadernos/teste.png"):
+                return route.fulfill(content_type="image/png",body=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXu8AAAAASUVORK5CYII="))
             if "/storage/v1/object/" in url.path:
                 return route.fulfill(content_type="application/pdf",body=b"%PDF-1.4 fixture")
             if rpc=="agrolico_inventory_dashboard_v2":
@@ -63,6 +65,9 @@ with sync_playwright() as pw:
         page.goto(base)
         page.get_by_role("button",name="Operações",exact=True).click()
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
+        photo = page.get_by_role("img",name="Foto original de Aplicação teste")
+        expect(photo).to_be_visible()
+        assert photo.evaluate("img => img.complete && img.naturalWidth > 0")
         if role=="manager":
             blank_row = page.locator(".ops-row").filter(has_text="Produto a identificar")
             blank_row.get_by_role("button",name="Excluir linha").click()
@@ -87,17 +92,15 @@ with sync_playwright() as pw:
         else:
             expect(page.get_by_role("button",name="Excluir linha")).to_have_count(0)
             expect(page.get_by_text("Escolher lote de origem",exact=True)).to_have_count(0)
-        page.get_by_role("button",name="Produtos",exact=True).click()
-        page.get_by_label("Pesquisar nas operações").fill("12.543")
-        page.get_by_text("Roundup Original · 140 L",exact=False).click()
-        expect(page.get_by_text("7 UN · 20 L por embalagem")).to_be_visible()
-        page.get_by_role("button",name="Cadernos",exact=True).click()
-        page.locator("summary").filter(has_text="Aplicação teste").click()
-        expect(page.get_by_text("Receituário 1260")).to_be_visible()
-        if role=="manager":
-            expect(page.get_by_text("Desconsiderado para baixa",exact=False)).to_be_visible()
-        page.get_by_role("button",name="Entregas",exact=True).click()
-        expect(page.get_by_text("1 mensagens recebidas",exact=False)).to_be_visible()
+        nav = page.get_by_role("navigation",name="Operações do estoque")
+        expect(nav.get_by_role("button")).to_have_count(2)
+        nav.get_by_role("button",name="Cadernos").click()
+        expect(photo).to_be_visible()
+        expect(page.get_by_role("button",name="Escolher lote de origem")).to_have_count(0)
+        expect(page.get_by_role("button",name="Excluir linha")).to_have_count(0)
+        expect(page.get_by_text("Receituário 1260")).to_have_count(0)
+        page.get_by_label("Pesquisar cadernos").fill("inexistente")
+        expect(page.get_by_text("Nenhum caderno encontrado.")).to_be_visible()
         page.get_by_role("button",name=re.compile(r"^Estoque(?:$|[, 0-9])")).first.click()
         expect(page.get_by_text("A calcular",exact=True)).to_be_visible()
         with page.expect_download() as downloaded:
@@ -119,4 +122,4 @@ with sync_playwright() as pw:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width,page.evaluate("Array.from(document.querySelectorAll('*')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,14).map(e=>[e.tagName,e.className,e.clientWidth])"))
         page.close()
     browser.close()
-print("OK: operações, vínculo, busca fiscal, conversão, caderno, entregas e permissões em desktop e celular")
+print("OK: pendências, fotos originais, galeria, downloads e permissões em desktop e celular")
