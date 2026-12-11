@@ -286,6 +286,10 @@ tbody tr:hover { background: #fbfcf8; }
 .segmented button.active { color: white; background: var(--forest); }.segmented svg { width: 15px; }
 .current-balance { display: flex; justify-content: space-between; margin-bottom: 16px; padding: 14px; color: var(--muted); background: #f0f3eb; font-size: 11px; }.current-balance strong { color: var(--forest); }
 .modal form > label { margin-bottom: 16px; }
+.inventory-mutation-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.inventory-mutation-fields > label { margin-bottom: 16px; }
+.inventory-mutation-fields ~ footer { flex-wrap: wrap; }
+.adjustment-preview { display: grid; gap: 5px; color: var(--forest); font-size: 13px; margin-bottom: 16px; }
 .modal-subtitle { margin: 6px 0 0; color: var(--muted); font-size: 13px; font-weight: 600; }
 .upload-field > span:first-child { display: flex; align-items: center; gap: 7px; }
 .upload-field > span:first-child small { padding: 3px 6px; color: #3f5145; background: #e7ece3; border-radius: 3px; font-size: 10px; text-transform: uppercase; }

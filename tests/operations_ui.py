@@ -30,6 +30,7 @@ with sync_playwright() as pw:
         page = browser.new_page(viewport={"width":width,"height":850},service_workers="block")
         page.set_default_timeout(8000)
         errors, writes = [], []
+        history = []
         page.on("pageerror", lambda e:errors.append(str(e)))
         page.add_init_script(f"sessionStorage.setItem('sb-{project}-auth-token',{json.dumps(json.dumps(session))});")
         attachment = {"id":"doc","bucket":"agrolico-nfs","object_path":"nf.pdf","file_name":"NF-12543.pdf","mime_type":"application/pdf","source":"nota_fiscal","created_at":"2026-12-01T10:00:00Z"}
@@ -41,6 +42,17 @@ with sync_playwright() as pw:
                 return route.continue_()
             rpc = url.path.split("/")[-1]
             result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if rpc == "agrolico_ops_pending_work_v1":
+                opened="2026-10-29T12:00:00Z"
+                result=[
+                    dict(subject="invite",id="expired",label="12.543",state="expired",opened=opened,updated=opened,expires="2026-11-26T12:00:00Z",contact="Leandro",reason="O código venceu.",history=[]),
+                    dict(subject="book",id="req",label="Aplicação teste",state="blocked",opened=opened,updated=opened,expires=None,contact="Remetente do caderno",reason="Quantidade pendente.",history=history),
+                ]
+            if rpc == "agrolico_ops_record_pending_review_v1":
+                p=route.request.post_data_json["p"]
+                assert role=="manager" and p["subject_id"]=="req" and p["decision"]=="waiting" and p["operation_id"]
+                history.append(dict(at="2026-12-11T12:00:00Z",actor="Operador",decision="waiting",owner=p["owner"],note=p["note"]))
+                result={"message":"Acompanhamento registrado."}
             if url.path.endswith("/agrolico-cadernos/teste.png"):
                 return route.fulfill(content_type="image/png",body=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXu8AAAAASUVORK5CYII="))
             if "/storage/v1/object/" in url.path:
@@ -64,6 +76,17 @@ with sync_playwright() as pw:
         page.route("**/*",serve)
         page.goto(base)
         page.get_by_role("button",name="Operações",exact=True).click()
+        expect(page.get_by_text("Convite expirado",exact=True)).to_be_visible()
+        expect(page.get_by_text("Responsável pela confirmação · Leandro",exact=True)).to_be_visible()
+        if role=="manager":
+            page.get_by_role("button",name="Registrar acompanhamento").click()
+            review=page.get_by_role("dialog",name="Acompanhamento da pendência")
+            review.get_by_label("Pessoa responsável").fill("Responsável de teste")
+            review.get_by_label("Informação recebida").fill("Conferir a aplicação com o responsável.")
+            review.get_by_role("button",name="Salvar acompanhamento").click()
+            expect(page.get_by_text("Responsável pelo acompanhamento · Responsável de teste",exact=True)).to_be_visible()
+        else:
+            expect(page.get_by_role("button",name="Registrar acompanhamento")).to_have_count(0)
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
         photo = page.get_by_role("img",name="Foto original de Aplicação teste")
         expect(photo).to_be_visible()

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
+import { FollowUp, ReviewWork } from "./PendingWork";
+import { usePendingWork, type PendingWork } from "./lib/pendingWork";
 
 type Lot = { id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean };
 type Amount = {name:string; quantity:number; unit:string; reason?:string};
@@ -26,6 +28,8 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
   const [removing,setRemoving]=useState(false);
   const [removalError,setRemovalError]=useState("");
   const [refresh,setRefresh]=useState(0);
+  const [review,setReview]=useState<{item:PendingWork;reprocess?:boolean}|null>(null);
+  const followUps=usePendingWork(demo,revision,refresh);
   useEffect(()=>{
     let live=true;
     setError("");
@@ -37,11 +41,6 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     void fetchData().catch(e=>{if(live)setError(String(e));});
     return ()=>{live=false;};
   },[demo,revision,refresh]);
-  async function reviewLegacy(b:Book){
-    if(!window.confirm("Reavaliar este caderno e dar baixa nas linhas conciliadas com o estoque?"))return;
-    const res=await supabase!.rpc("agrolico_ops_resolve_v1",{p:{kind:"legacy",request:b.request,evidence:"Reavaliação do caderno histórico selecionado pelo operador."}});
-    if(res.error)setError(res.error.message);else{setNotice(res.data.message);setRefresh(v=>v+1);}
-  }
   const lots=data?.lots??[];
   async function removeLine(event:FormEvent){
     event.preventDefault();
@@ -59,6 +58,14 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     finally{setRemoving(false);}
   }
   const books=data?.books??[];
+  const bookTracking=new Map(followUps.rows.filter(w=>w.subject==="book").map(w=>[w.id,w]));
+  const nfTracking=followUps.rows.filter(w=>w.subject!=="book");
+  const waitingBooks=books.filter(b=>b.status==="awaiting_confirmation");
+  function bookFollowUp(b:Book,historyOnly=false) {
+    const item=b.request && bookTracking.get(b.request);
+    if(!item || (historyOnly && !item.history.length))return null;
+    return <FollowUp item={item} onReview={!historyOnly && writable?()=>setReview({item}):undefined}/>;
+  }
   const gallery=books.filter(b=>key(title(b)).includes(key(query)));
   function lotRow(l:Lot,task?:"size"|"name"){
     return <div className="ops-row" key={l.id}><div><strong>{l.name}</strong><small>{[l.nf && "NF "+l.nf,l.batch && "Lote "+l.batch,l.expiry && "Validade "+l.expiry.split("-").reverse().join("/")].filter(Boolean).join(" · ") || "Cadastro avulso"}</small>
@@ -79,12 +86,19 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
   }
   return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");setNotice("");}}>{t}</button>)}</nav>
   {error && <p role="alert">{error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}{notice && <p role="status">{notice}</p>}
+  {followUps.error && <p role="alert">Falha ao carregar acompanhamentos. {followUps.error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}
   {!data && !error && <p>Carregando operações…</p>}
   {data && tab==="Pendências" && <div className="work-queue">
     <h2>O que precisa de atenção?</h2>
     {!writable && <p>Seu acesso permite consultar as pendências. Um operador pode resolvê-las.</p>}
+    {nfTracking.map(item=><section key={item.id}>
+      <h3>{item.subject==="invite"?"Convite de estoque":"Cadastro em aberto"} · NF {item.label||"sem número"}</h3>
+      <FollowUp item={item} onReview={writable && item.subject==="nf"?()=>setReview({item}):undefined}/>
+    </section>)}
+    {waitingBooks.map(b=><section key={b.id}><h3>Confirmar baixa · {title(b)}</h3>{bookFollowUp(b)}</section>)}
     {books.filter(b=>b.status==="blocked" && b.editable).map(b=><section key={b.id}>
       <h3>Completar a baixa · {title(b)}</h3>
+      {bookFollowUp(b)}
       <div className="notebook-review"><NotebookPhoto book={b}/><div>
       {b.lines.filter(l=>!l.ignored && !l.posted).map(l=>bookRow(b,l))}
       {!b.lines.length && <p>{b.blockers?.join(" ")}</p>}</div></div>
@@ -92,23 +106,25 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     {books.some(b=>b.status==="blocked" && !b.editable) && <details><summary>Revisar cadernos antigos ({books.filter(b=>b.status==="blocked" && !b.editable).length})</summary>
       <p>Abra um caderno e confira as anotações antes de autorizar a baixa dos produtos encontrados.</p>
       {books.filter(b=>b.status==="blocked" && !b.editable).map(b=><details key={b.id}><summary>{title(b)}</summary>
+        {bookFollowUp(b)}
         <div className="notebook-review"><NotebookPhoto book={b}/><div>
         {b.lines.filter(l=>!l.ignored).map(l=>bookRow(b,l))}{b.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
         </div></div>
-        {writable && <button className="secondary-button" onClick={()=>void reviewLegacy(b)}>Reavaliar este caderno</button>}
+        {writable && b.request && bookTracking.has(b.request) && <button className="secondary-button" onClick={()=>setReview({item:bookTracking.get(b.request!)!,reprocess:true})}>Reavaliar este caderno</button>}
       </details>)}</details>}
     {lots.some(l=>l.identity_status==="needs_confirmation") && <details><summary>Confirmar nomes de produtos ({lots.filter(l=>l.identity_status==="needs_confirmation").length})</summary>
       <p>Compare a descrição fiscal com o nome do produto e registre a grafia correta.</p>{lots.filter(l=>l.identity_status==="needs_confirmation").map(l=>lotRow(l,"name"))}</details>}
     {lots.some(pendingSize) && <details><summary>Informar conteúdo das embalagens ({lots.filter(pendingSize).length})</summary>
       <p>Informe quantos litros ou quilos contém uma embalagem para que o sistema consiga dar baixa na unidade do caderno.</p>{lots.filter(pendingSize).map(l=>lotRow(l,"size"))}</details>}
-    {!books.some(b=>b.status==="blocked") && !lots.some(l=>pendingSize(l)||l.identity_status==="needs_confirmation") && <p>Nenhuma pendência de caderno ou cadastro.</p>}
+    {followUps.loaded && !nfTracking.length && !waitingBooks.length && !books.some(b=>b.status==="blocked") && !lots.some(l=>pendingSize(l)||l.identity_status==="needs_confirmation") && !followUps.error && <p>Nenhuma pendência de caderno ou cadastro.</p>}
   </div>}
   {data && tab==="Cadernos" && <>
     <input aria-label="Pesquisar cadernos" placeholder="Operação, data ou propriedade" value={query} onChange={e=>setQuery(e.target.value)}/>
-    <div className="notebook-gallery">{gallery.map(b=><figure key={b.id}><figcaption>{title(b)}</figcaption><NotebookPhoto book={b}/></figure>)}</div>
+    <div className="notebook-gallery">{gallery.map(b=><figure key={b.id}><figcaption>{title(b)}</figcaption><NotebookPhoto book={b}/>{bookFollowUp(b,true)}</figure>)}</div>
     {!gallery.length && <p>Nenhum caderno encontrado.</p>}
   </>}
   {selection && data && <Resolution selection={selection} lots={lots} close={()=>setSelection(null)} done={s=>{setSelection(null);setNotice(s);setRefresh(v=>v+1);}}/>}
+  {review && <ReviewWork item={review.item} reprocess={review.reprocess} close={()=>setReview(null)} done={s=>{setReview(null);setNotice(s);setRefresh(v=>v+1);}}/>}
   {removal && <div className="modal-backdrop"><section className="modal ops" role="dialog" aria-modal="true" aria-label="Excluir linha"><form onSubmit={removeLine}>
     <h2>Excluir linha {removal.line.row} das pendências?</h2>
     <p>{removal.line.name || "Produto sem nome"} · {title(removal.book)}</p>

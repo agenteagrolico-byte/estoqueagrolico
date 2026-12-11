@@ -1,4 +1,8 @@
 import { downloadDocument } from "./lib/download-document";
+import {
+  adjustmentPackage, adjustmentPreview, pendingOperation, releaseOperation, retainOperation,
+  type Direction, type InventoryOperation,
+} from "./lib/inventory-operation";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -836,8 +840,9 @@ function InventoryApp({
         <ItemModal
           mode={modal}
           item={selected}
+          actorId={user.user_id}
           demoMode={demoMode}
-          onClose={() => setModal(null)}
+          onClose={() => { setModal(null); load(); }}
           onSaved={(message) => {
             setModal(null);
             setToast(message);
@@ -1726,12 +1731,14 @@ function AccessView({ user }: { user: AppUser }) {
 function ItemModal({
   mode,
   item,
+  actorId,
   demoMode,
   onClose,
   onSaved,
 }: {
   mode: "create" | "edit" | "adjust";
   item: StockItem | null;
+  actorId: string;
   demoMode: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -1754,10 +1761,46 @@ function ItemModal({
         }
       : emptyForm,
   );
-  const [direction, setDirection] = useState<"in" | "out" | "set">("in");
+  const [direction, setDirection] = useState<Direction>("in");
+  const [quantityUnit, setQuantityUnit] = useState(item?.unit ?? "");
   const [invoiceFiles, setInvoiceFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [needsFreshLot, setNeedsFreshLot] = useState(false);
+  const [operation, setOperation] = useState<InventoryOperation | null>(null);
+  const [ready, setReady] = useState(demoMode);
+  const submitting = useRef(false);
+  const scope = JSON.stringify([actorId, mode, item?.stock_item_id ?? "new"]);
+  const pendingAdjustment = operation?.payload.action === "adjust" ? operation.payload : null;
+  const pack = pendingAdjustment
+    ? (pendingAdjustment.expected_measure_unit
+      ? {size:Number(pendingAdjustment.expected_package_size), unit:String(pendingAdjustment.expected_measure_unit)}
+      : null)
+    : adjustmentPackage(item);
+  const stockUnit = String(operation?.payload.expected_stock_unit ?? item?.unit ?? "");
+  const factor = pack && quantityUnit === pack.unit ? pack.size : 1;
+  const originalBalance = Number(operation?.payload.expected_quantity ?? item?.quantity ?? 0);
+  const preview = adjustmentPreview(originalBalance, form.quantity, factor, direction);
+  const locked = saving || !ready || needsFreshLot || Boolean(operation);
+  function restore(previous: InventoryOperation) {
+    setOperation(previous);
+    setForm(previous.form);
+    setInvoiceFiles(previous.attachments.map(a => a.file));
+    if (previous.payload.direction) setDirection(previous.payload.direction as Direction);
+    if (previous.payload.quantity_unit) setQuantityUnit(String(previous.payload.quantity_unit));
+  }
+  useEffect(() => {
+    if (demoMode) return;
+    let current = true;
+    pendingOperation(scope).then(previous => {
+      if (!current) return;
+      if (previous) restore(previous);
+      setReady(true);
+    }).catch(() => {
+      if (current) setError("O navegador não conseguiu abrir a operação pendente. Reabra o painel para tentar novamente.");
+    });
+    return () => { current = false; };
+  }, [scope, demoMode]);
   const update = (key: keyof ItemForm, value: string) =>
     setForm((prev) => ({ ...prev, [key]: value }));
   const updateCost = (value: string) =>
@@ -1784,12 +1827,12 @@ function ItemModal({
       "image/webp",
     ];
     const invalid = selected.find(
-      (file) => !allowed.includes(file.type) || file.size > 10 * 1024 * 1024,
+      (file) => !allowed.includes(file.type) || !file.size || file.size > 10 * 1024 * 1024 || file.name.length > 240,
     );
     if (invalid) {
       setInvoiceFiles([]);
       setError(
-        `O arquivo ${invalid.name} precisa ser PDF, JPG, PNG ou WebP e ter no máximo 10 MB.`,
+        `Confira o arquivo ${invalid.name}. Aceitamos PDF, JPG, PNG ou WebP, com conteúdo, até 10 MB e nome de até 240 caracteres.`,
       );
       return;
     }
@@ -1803,15 +1846,22 @@ function ItemModal({
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting.current || !ready || needsFreshLot || (mode === "adjust" && !operation && (!preview || preview.error))) return;
+    submitting.current = true;
     setSaving(true);
     setError("");
-    const payload =
+    const proposed =
       mode === "adjust"
         ? {
             action: "adjust",
             stock_item_id: item!.stock_item_id,
             direction,
             quantity: Number(form.quantity),
+            quantity_unit: quantityUnit,
+            expected_quantity: originalBalance,
+            expected_package_size: pack?.size ?? 1,
+            expected_measure_unit: pack?.unit ?? null,
+            expected_stock_unit: stockUnit,
             reason: form.reason,
           }
         : {
@@ -1832,27 +1882,56 @@ function ItemModal({
             notes: form.notes || null,
             reason: form.reason || null,
           };
-    const { data, error: rpcError } = demoMode
-      ? { data: mutateDemo(payload), error: null }
-      : await supabase!.rpc("agrolico_inventory_mutate_v1", { p: payload });
-    if (rpcError || !data?.success)
-      setError(
-        rpcError?.message || data?.message || "Não foi possível salvar.",
-      );
-    else {
-      const stockItemId = data.stock_item_id || item?.stock_item_id;
-      if (invoiceFiles.length && stockItemId) {
-        try {
-          if (demoMode) attachDemoDocuments(stockItemId, invoiceFiles);
-          else await uploadInventoryDocuments(stockItemId, invoiceFiles);
-        } catch (uploadError) {
-          setError(
-            `O item foi salvo, mas a nota não foi anexada: ${uploadError instanceof Error ? uploadError.message : "erro no envio"}`,
-          );
-          setSaving(false);
-          return;
-        }
+    async function save() {
+      const existing = demoMode ? operation : await pendingOperation(scope);
+      if (existing && existing.id !== operation?.id) {
+        restore(existing);
+        return;
       }
+      if (operation && !existing) {
+        onSaved("A operação já foi concluída.");
+        return;
+      }
+      const id = existing?.id ?? crypto.randomUUID();
+      const work: InventoryOperation = existing ?? {
+        scope, id, form, payload: {...proposed, operation_id:id}, stockItemId:null,
+        attachments:invoiceFiles.map(file => ({id:crypto.randomUUID(),file,uploaded:false,attached:false})),
+      };
+      async function retain(first = false) {
+        if (!demoMode) await retainOperation(work, first);
+        setOperation({...work});
+      }
+      if (!existing) await retain(true);
+      if (!work.stockItemId) {
+        const result = demoMode
+          ? {data:mutateDemo(mode === "adjust" ? {...work.payload,quantity:preview!.amount} : work.payload), error:null, status:200}
+          : await supabase!.rpc("agrolico_inventory_mutate_v2", {p:work.payload});
+        if (result.error || !result.data?.success) {
+          // A structured rejection from PostgREST or the RPC rules out a commit.
+          // Timeouts, gateway failures and a malformed response keep the same ID.
+          const stale = result.error?.code === "40001";
+          const rejected = ["40001","22023","42501"].includes(result.error?.code ?? "") ||
+            result.data?.success === false || (result.status >= 400 && result.status < 500 &&
+            result.status !== 408 && result.status !== 429 && Boolean(result.error?.code));
+          if (rejected) {
+            if (!demoMode) await releaseOperation(scope);
+            setOperation(null);
+            if (stale) setNeedsFreshLot(true);
+          }
+          throw new Error(result.error?.message || result.data?.message || "O banco não confirmou a operação. Tente novamente.");
+        }
+        work.stockItemId = result.data.stock_item_id || item?.stock_item_id;
+        if (!work.stockItemId) throw new Error("O banco não retornou o identificador do item. Retome a operação.");
+        await retain();
+      }
+      for (const attachment of work.attachments) {
+        if (attachment.attached) continue;
+        if (demoMode) attachDemoDocuments(work.stockItemId, [attachment.file]);
+        else await uploadInventoryDocument(actorId, work.stockItemId, attachment, retain);
+        attachment.attached = true;
+        await retain();
+      }
+      if (!demoMode) await releaseOperation(scope);
       onSaved(
         mode === "create"
           ? `Item adicionado${invoiceFiles.length ? " com a nota fiscal" : ""}.`
@@ -1861,13 +1940,47 @@ function ItemModal({
             : "Saldo movimentado com sucesso.",
       );
     }
-    setSaving(false);
+    try {
+      if (!demoMode && navigator.locks) {
+        await navigator.locks.request("agrolico-inventory:" + scope, {ifAvailable:true}, async lock => {
+          if (!lock) throw new Error("Esta operação está sendo salva em outra aba.");
+          await save();
+        });
+      } else await save();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível concluir a operação. Tente novamente.");
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
+  }
+  async function finishWithoutPendingFiles() {
+    if (submitting.current || !operation?.stockItemId) return;
+    submitting.current = true;
+    setSaving(true);
+    try {
+      async function finish() {
+        if (!demoMode && (await pendingOperation(scope))?.id === operation?.id) await releaseOperation(scope);
+        onSaved("Cadastro salvo. O envio dos anexos pendentes foi encerrado.");
+      }
+      if (!demoMode && navigator.locks) {
+        await navigator.locks.request("agrolico-inventory:" + scope, {ifAvailable:true}, async lock => {
+          if (!lock) throw new Error("Aguarde o envio em andamento na outra aba.");
+          await finish();
+        });
+      } else await finish();
+    } catch {
+      setError("Não foi possível encerrar o envio dos anexos. Tente novamente.");
+    } finally {
+      submitting.current = false;
+      setSaving(false);
+    }
   }
   return (
     <div
       className="modal-backdrop"
       role="presentation"
-      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+      onMouseDown={(e) => !saving && e.target === e.currentTarget && onClose()}
     >
       <section
         className="modal"
@@ -1892,11 +2005,12 @@ function ItemModal({
                   : item?.description}
             </h2>
           </div>
-          <button aria-label="Fechar" onClick={onClose}>
+          <button aria-label="Fechar" disabled={saving} onClick={onClose}>
             <X />
           </button>
         </header>
         <form onSubmit={submit}>
+          <fieldset className="inventory-mutation-fields" disabled={locked}>
           {mode === "adjust" ? (
             <>
               <div className="segmented">
@@ -1926,13 +2040,23 @@ function ItemModal({
                 </button>
               </div>
               <div className="current-balance">
-                Saldo atual{" "}
+                {pendingAdjustment ? "Saldo considerado na prévia" : "Saldo atual"}{" "}
                 <strong>
-                  {item ? formatStockBalance(item) : "0"}
+                  {pendingAdjustment
+                    ? `${number.format(originalBalance)} ${stockUnit}${pack ? ` · ${number.format(originalBalance * pack.size)} ${pack.unit}` : ""}`
+                    : item ? formatStockBalance(item) : "0"}
                 </strong>
               </div>
+              {pack && (
+                <label>Unidade da movimentação
+                  <select value={quantityUnit} onChange={e => setQuantityUnit(e.target.value)}>
+                    <option value={stockUnit}>{stockUnit} · embalagem</option>
+                    <option value={pack.unit}>{pack.unit === "L" ? "L · litros" : "KG · quilogramas"}</option>
+                  </select>
+                </label>
+              )}
               <label>
-                Quantidade
+                Quantidade ({quantityUnit})
                 <input
                   required
                   min="0"
@@ -1942,6 +2066,14 @@ function ItemModal({
                   onChange={(e) => update("quantity", e.target.value)}
                 />
               </label>
+              {preview && item && (
+                <div className={preview.error ? "form-error" : "adjustment-preview"} aria-live="polite">
+                  {preview.error || <>
+                    {pack && <span>Equivalência de {number.format(preview.amount)} {stockUnit} em {number.format(preview.amount * pack.size)} {pack.unit}</span>}
+                    <strong>Saldo após movimentar: {number.format(preview.result)} {stockUnit}{pack && ` · ${number.format(preview.result * pack.size)} ${pack.unit}`}</strong>
+                  </>}
+                </div>
+              )}
               <label>
                 Motivo da movimentação
                 <textarea
@@ -2069,11 +2201,11 @@ function ItemModal({
                 </span>
                 {invoiceFiles.length > 0 && (
                   <span className="selected-files">
-                    {invoiceFiles.map((file) => (
-                      <span key={`${file.name}-${file.size}`}>
+                    {invoiceFiles.map((file, index) => (
+                      <span key={operation?.attachments[index]?.id ?? `${index}-${file.name}`}>
                         <Paperclip />
                         {file.name}
-                        <b>{formatBytes(file.size)}</b>
+                        <b>{operation?.attachments[index]?.attached ? "Anexado" : formatBytes(file.size)}</b>
                       </span>
                     ))}
                   </span>
@@ -2092,6 +2224,12 @@ function ItemModal({
               )}
             </div>
           )}
+          </fieldset>
+          {operation && !saving && (
+            <p role="status">{operation.stockItemId
+              ? "Item salvo. Retome o envio das notas fiscais pendentes."
+              : "Aguardando confirmação. Retome a mesma operação para consultar o resultado."}</p>
+          )}
           {error && (
             <div className="form-error" role="alert">
               <AlertTriangle />
@@ -2103,12 +2241,20 @@ function ItemModal({
               type="button"
               className="secondary-button"
               onClick={onClose}
+              disabled={saving}
             >
-              Cancelar
+              {operation ? "Voltar ao estoque" : "Cancelar"}
             </button>
-            <button className="primary-button" disabled={saving}>
-              {saving && <LoaderCircle className="spin" />}Salvar alteração
-            </button>
+            {operation?.stockItemId && operation.attachments.some(a => !a.attached) && (
+              <button type="button" className="secondary-button" disabled={saving} onClick={finishWithoutPendingFiles}>
+                Concluir sem os anexos pendentes
+              </button>
+            )}
+            {needsFreshLot ? <button type="button" className="primary-button" onClick={onClose}>Atualizar saldo</button>
+            : <button className="primary-button" disabled={saving || !ready || (!operation && mode === "adjust" && Boolean(preview?.error))}>
+              {saving && <LoaderCircle className="spin" />}
+              {operation?.stockItemId ? "Retomar envio" : operation ? "Retomar operação" : "Salvar alteração"}
+            </button>}
           </footer>
         </form>
       </section>
@@ -2116,22 +2262,30 @@ function ItemModal({
   );
 }
 
-async function uploadInventoryDocuments(stockItemId: string, files: File[]) {
-  const { data: authData, error: authError } = await supabase!.auth.getUser();
-  if (authError || !authData.user)
-    throw new Error("sessão expirada; entre novamente");
-  for (const file of files) {
+async function uploadInventoryDocument(
+  actorId: string,
+  stockItemId: string,
+  attachment: InventoryOperation["attachments"][number],
+  retain: () => Promise<void>,
+) {
+    const file = attachment.file;
     const safeName = file.name
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .replace(/[^a-zA-Z0-9._-]+/g, "-")
       .slice(-120);
-    const objectPath = `${authData.user.id}/${stockItemId}/${crypto.randomUUID()}-${safeName}`;
-    const { error: storageError } = await supabase!.storage
-      .from("agrolico-inventory-documents")
-      .upload(objectPath, file, { contentType: file.type, upsert: false });
-    if (storageError) throw new Error(storageError.message);
-    const { error: attachError } = await supabase!.rpc(
+    const objectPath = `${actorId}/${stockItemId}/${attachment.id}-${safeName}`;
+    if (!attachment.uploaded) {
+      const { error } = await supabase!.storage.from("agrolico-inventory-documents")
+        .upload(objectPath, file, { contentType: file.type, upsert: false });
+      // Only this frozen file and its persisted UUID can generate this path.
+      // A duplicate response can follow a completed upload whose reply was lost.
+      if (error && !("statusCode" in error && String(error.statusCode) === "409") &&
+          !/^(the resource already exists|duplicate)$/i.test(error.message)) throw new Error(error.message);
+      attachment.uploaded = true;
+      await retain();
+    }
+    const { data, error: attachError } = await supabase!.rpc(
       "agrolico_inventory_attach_document_v1",
       {
         p: {
@@ -2144,13 +2298,7 @@ async function uploadInventoryDocuments(stockItemId: string, files: File[]) {
         },
       },
     );
-    if (attachError) {
-      await supabase!.storage
-        .from("agrolico-inventory-documents")
-        .remove([objectPath]);
-      throw new Error(attachError.message);
-    }
-  }
+    if (attachError || !data?.success) throw new Error(attachError?.message || "O vínculo da nota fiscal está pendente.");
 }
 
 function InvoiceModal({
