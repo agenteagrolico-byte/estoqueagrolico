@@ -3,7 +3,7 @@ import { supabase } from "./lib/supabase";
 import { FollowUp, ReviewWork } from "./PendingWork";
 import { usePendingWork, type PendingWork } from "./lib/pendingWork";
 
-type Lot = { source_type?:string; id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean; package_measure_units: string[] };
+type Lot = { conversion_pending?:boolean; source_type?:string; id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean; package_measure_units: string[] };
 type Amount = {name:string; quantity:number; unit:string; reason?:string};
 type Line = {row:number; ignored?:boolean; name:string|null; recipe:string|null; calculations:string|null; posted:Amount|null; pending:Amount|null; lots:{nf:string|null;batch:string|null;quantity:number;unit:string}[]|null};
 type Decision={row:string;kind:string;reason:string;at:string;actor:string;change_reason?:string};
@@ -13,7 +13,7 @@ type Snapshot = {pre_entry?:{id:string;number:string;names?:PendingName[];blocke
 type Selection = {lot:Lot; task?:"size"|"name"} | {book:Book;line:Line};
 const number = (n:number) => n.toLocaleString("pt-BR",{maximumFractionDigits:4});
 const key = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
-const pendingSize = (lot:Lot) => lot.package_measure_units?.length > 0 && lot.volume == null && lot.mass == null && lot.qty > 0;
+const pendingSize = (lot:Lot) => lot.package_measure_units?.length > 0 && (lot.conversion_pending ?? (lot.volume == null && lot.mass == null && lot.qty > 0));
 const lineBlocker = (book:Book,row:number) => book.blockers?.find(message=>new RegExp("^Linha "+row+"(?:\\D|$)").test(message));
 const title = (b:Book) => [b.operation || "Caderno de campo",b.day?.split("-").reverse().join("/"),b.farm].filter(Boolean).join(" · ");
 const demoData:Snapshot={books:[],lots:[]};

@@ -12,6 +12,8 @@ export type AppUser = {
 export type StockStatus =
   "ok" | "low" | "expiring" | "expired" | "out_of_stock" | "archived";
 
+export type StockFlag = "expired" | "expiring" | "low" | "out_of_stock" | "conversion_pending";
+
 export type InventorySortKey =
   | "description"
   | "quantity"
@@ -37,6 +39,8 @@ export type StockItem = {
   quantity_liters?: number | null;
   quantity_kg?: number | null;
   conversion_pending?: boolean;
+  flags?: StockFlag[];
+  invoice_number?: string | null;
   batch_number: string | null;
   expires_on: string | null;
   unit_price: number;
@@ -55,6 +59,7 @@ export type StockItem = {
 };
 
 export type Summary = {
+  attention_count?: number;
   unpriced_count?: number;
   sku_count: number;
   lot_count: number;

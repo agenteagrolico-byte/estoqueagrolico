@@ -493,7 +493,7 @@ function InventoryApp({
   const [revision, setRevision] = useState(0);
   const load = useCallback(() => setRevision(value => value + 1), []);
   const needsInventory = view === "overview" || view === "inventory";
-  const needsMovements = view === "overview" || view === "movements";
+  const needsMovements = view === "overview";
   useEffect(() => {
     if (!needsInventory) return;
     let current = true;
@@ -514,8 +514,8 @@ function InventoryApp({
     let current = true;
     const timer = setTimeout(async () => {
       const result = demoMode
-        ? {data: getDemoMovements(search), error: null}
-        : await supabase!.rpc("agrolico_inventory_movements_v1", {p_search: search, p_limit: 80});
+        ? {data: getDemoMovements(search).slice(0,6), error: null}
+        : await supabase!.rpc("agrolico_inventory_movements_v1", {p_search: search, p_limit: 6});
       if (current && result.error) setToast(result.error.message);
       else if (current) setMovements(result.data ?? []);
     }, 220);
@@ -786,6 +786,7 @@ function InventoryApp({
                   <option value="active">Itens ativos</option>
                   <option value="unpriced">Custo ou venda a informar</option>
                   <option value="all">Todos</option>
+                  <option value="conversion_pending">Conversão pendente</option>
                   <option value="low">Estoque baixo</option>
                   <option value="expiring">Vencendo</option>
                   <option value="expired">Vencidos</option>
@@ -802,7 +803,7 @@ function InventoryApp({
         ) : (
           <>
             {view === "overview" && data && (
-              <Overview
+              <Overview key={revision} demo={demoMode}
                 data={data}
                 movements={movements}
                 onNavigate={setView}
@@ -834,7 +835,7 @@ function InventoryApp({
                 onToast={setToast}
               />
             )}
-            {view === "movements" && <MovementTable movements={movements} />}
+            {view === "movements" && <MovementHistory key={`${search}-${revision}`} demo={demoMode} search={search} />}
             {view === "access" && <AccessView user={user} />}
           </>
         )}
@@ -949,23 +950,104 @@ function MobileDock({
   );
 }
 
+type ListPage<T> = {items:T[];total:number};
+function useListPage<T>(loadPage:(page:number)=>Promise<ListPage<T>>, page:number) {
+  const [result,setResult]=useState<{loader:typeof loadPage;page:number;attempt:number;data?:ListPage<T>;error?:string}>();
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let current=true;
+    loadPage(page).then(data=>{
+      if(current)setResult({loader:loadPage,page,attempt,data});
+    }).catch(e=>{
+      if(current)setResult({loader:loadPage,page,attempt,error:e?.message || String(e)});
+    });
+    return ()=>{current=false;};
+  },[loadPage,page,attempt]);
+  const visible=result?.loader===loadPage && result.page===page && result.attempt===attempt ? result : undefined;
+  return {data:visible?.data,error:visible?.error,retry:()=>setAttempt(n=>n+1)};
+}
+
+function ListPager({page,size,total,onPage,label}:{page:number;size:number;total:number;onPage:(n:number)=>void;label:string}){
+  return <nav className="pagination" aria-label={label}><span>{total ? (page-1)*size+1 : 0}–{Math.min(page*size,total)} de {total}</span><div>
+    <button disabled={page<=1} onClick={()=>onPage(page-1)}>Anterior</button>
+    <button disabled={page*size>=total} onClick={()=>onPage(page+1)}>Próxima</button>
+  </div></nav>;
+}
+
+function MovementHistory({search,demo}:{search:string;demo:boolean}){
+  const [page,setPage]=useState(1);
+  const cutoff=useRef<string|null>(null);
+  const size=80;
+  const fetchPage=useCallback(async(n:number)=>{
+    if(demo){
+      const all=getDemoMovements(search);
+      return {items:all.slice((n-1)*size,n*size),total:all.length};
+    }
+    const {data,error}=await supabase!.rpc("agrolico_inventory_movements_page_v1",{p_search:search,p_page:n,p_limit:size,p_as_of:cutoff.current});
+    if(error)throw error;
+    cutoff.current=data.as_of;
+    return data as ListPage<Movement>;
+  },[search,demo]);
+  const result=useListPage(fetchPage,page);
+  if(result.error)return <p role="alert">{result.error} <button onClick={result.retry}>Tentar novamente</button></p>;
+  if(!result.data)return <p>Carregando movimentações…</p>;
+  return <><ListPager page={page} size={size} total={result.data.total} onPage={setPage} label="Páginas do histórico"/>
+    <MovementTable movements={result.data.items}/></>;
+}
+
+function AlertQueue({demo,onNavigate,onEdit}:{demo:boolean;onNavigate:(view:View)=>void;onEdit:(item:StockItem)=>void}){
+  const [page,setPage]=useState(1);
+  const size=5;
+  const fetchPage=useCallback(async(n:number)=>{
+    if(demo)return getDemoDashboard("","attention",n,size,"status","asc");
+    const {data,error}=await supabase!.rpc("agrolico_inventory_dashboard_v2",{p_search:"",p_status:"attention",p_page:n,p_page_size:size,p_sort_by:"status",p_sort_direction:"asc"});
+    if(error)throw error;
+    return data as DashboardData;
+  },[demo]);
+  const {data,error,retry}=useListPage(fetchPage,page);
+  return <article className="panel alerts-panel">
+    <header><div><p className="eyebrow">Fila de atenção</p><h2>O que pede ação</h2>
+      <button className="secondary-button" onClick={()=>onNavigate("operations")}>Abrir pendências</button></div>
+      {data && <span className="count-badge">{data.total}</span>}</header>
+    {error ? <p role="alert">{error} <button onClick={retry}>Tentar novamente</button></p> : !data ? <p>Carregando alertas…</p> : <>
+      <div className="alert-list">{data.items.map(item=><button key={item.stock_item_id} onClick={()=>onEdit(item)}>
+        <AlertTriangle/><div><strong>{item.description}</strong><span>{flagLabels(item).join(" · ")}</span></div><ChevronRight/>
+      </button>)}</div>
+      {!data.total && <EmptyState icon={<Check/>} label="Nenhum lote em atenção."/>}
+      {data.total>size && <ListPager page={page} size={size} total={data.total} onPage={setPage} label="Páginas dos alertas"/>}
+    </>}
+  </article>;
+}
+
+function flagLabels(item:StockItem){
+  return (item.flags ?? []).map(f=>f==="conversion_pending" ? "Conteúdo da embalagem pendente" : statusLabels[f]);
+}
+function chartBalance(item:StockItem){
+  if(item.quantity_liters!=null)return {value:item.quantity_liters,unit:"L"};
+  if(item.quantity_kg!=null)return {value:item.quantity_kg,unit:"KG"};
+  return {value:item.quantity,unit:item.unit.trim().toUpperCase()};
+}
+
 function Overview({
+  demo,
   data,
   movements,
   onNavigate,
   onEdit,
 }: {
+  demo: boolean;
   data: DashboardData;
   movements: Movement[];
   onNavigate: (view: View) => void;
   onEdit: (item: StockItem) => void;
 }) {
-  const alertItems = data.items
-    .filter((item) =>
-      ["expired", "expiring", "low", "out_of_stock"].includes(item.status),
-    )
-    .slice(0, 5);
-  const maxQuantity = Math.max(...data.items.map((item) => item.quantity), 1);
+  const groups=new Map<string,{item:StockItem;value:number}[]>();
+  for(const item of data.items.slice(0,7)){
+    const {unit,value}=chartBalance(item);
+    const rows=groups.get(unit) ?? [];
+    rows.push({item,value});
+    groups.set(unit,rows);
+  }
   return (
     <div className="view-stack">
       <section className="metric-grid">
@@ -990,8 +1072,8 @@ function Overview({
         />
         <Metric
           label="Atenção agora"
-          value={String(data.summary.low_count + data.summary.out_count)}
-          detail={`${data.summary.out_count} sem saldo`}
+          value={String(data.summary.attention_count ?? 0)}
+          detail={`${data.summary.low_count} com estoque baixo · ${data.summary.out_count} sem saldo · ${data.summary.conversion_pending_count ?? 0} com conversão pendente`}
           icon={<AlertTriangle />}
           tone="warning"
         />
@@ -1018,62 +1100,21 @@ function Overview({
             </button>
           </header>
           <div className="bar-list">
-            {data.items.slice(0, 7).map((item) => (
-              <button
-                key={item.stock_item_id}
-                className="bar-row"
-                onClick={() => onEdit(item)}
-              >
-                <span className="bar-label">
-                  <b>{item.description}</b>
-                  <small>
-                    {item.batch_number
-                      ? `Lote ${item.batch_number}`
-                      : item.source_label}
-                  </small>
-                </span>
-                <span className="bar-track">
-                  <i
-                    style={{
-                      width: `${Math.max(3, (item.quantity / maxQuantity) * 100)}%`,
-                    }}
-                  />
-                </span>
-                <strong>
-                  {formatStockBalance(item)}
-                </strong>
-              </button>
-            ))}
+            {Array.from(groups,([unit,rows])=>{
+              const maximum=Math.max(0,...rows.map(r=>r.value));
+              return <section key={unit} aria-label={`Saldos em ${unit}`}><h3>Saldos em {unit}</h3>
+                {rows.map(({item,value})=><button key={item.stock_item_id} className="bar-row" onClick={()=>onEdit(item)}>
+                  <span className="bar-label"><b>{item.description}</b><small>{[item.batch_number && `Lote ${item.batch_number}`,formatPackageDetail(item)].filter(Boolean).join(" · ") || item.source_label}</small></span>
+                  <span className="bar-track"><i style={{width:`${maximum ? value/maximum*100 : 0}%`}}/></span>
+                  <strong>{number.format(value)} {unit}</strong>
+                </button>)}</section>;
+            })}
           </div>
           {!data.items.length && (
             <EmptyState label="Nenhum item encontrado com os filtros atuais." />
           )}
         </article>
-        <article className="panel alerts-panel">
-          <header>
-            <div>
-              <p className="eyebrow">Fila de atenção</p>
-              <h2>O que pede ação</h2>
-              <button className="secondary-button" onClick={() => onNavigate("operations")}>Abrir pendências</button>
-            </div>
-            <span className="count-badge">{alertItems.length}</span>
-          </header>
-          <div className="alert-list">
-            {alertItems.map((item) => (
-              <button key={item.stock_item_id} onClick={() => onEdit(item)}>
-                <StatusBadge status={item.status} />
-                <div>
-                  <strong>{item.description}</strong>
-                  <span>{alertDetail(item)}</span>
-                </div>
-                <ChevronRight />
-              </button>
-            ))}
-          </div>
-          {!alertItems.length && (
-            <EmptyState icon={<Check />} label="Tudo em ordem por aqui." />
-          )}
-        </article>
+        <AlertQueue demo={demo} onEdit={onEdit} onNavigate={onNavigate}/>
       </section>
       <section className="panel recent-panel">
         <header>
@@ -1225,7 +1266,7 @@ function InventoryTable({
                     <small className="package-detail">{formatPackageDetail(item)}</small>
                   )}
                   {item.conversion_pending && (
-                    <small className="conversion-pending">Conversão pendente: informe L ou KG por unidade</small>
+                    <small className="conversion-pending">Conteúdo por embalagem pendente</small>
                   )}
                   <small>Mín. {number.format(item.minimum_quantity)}</small>
                 </td>
@@ -1249,6 +1290,7 @@ function InventoryTable({
                   <span className="registration-date">{dateTime.format(new Date(item.created_at))}</span>
                 </td>
                 <td data-label="Nota fiscal">
+                  {item.invoice_number && <small>NF {item.invoice_number}</small>}
                   <button
                     className="document-link"
                     onClick={() => onInvoices(item)}
@@ -1259,6 +1301,7 @@ function InventoryTable({
                 </td>
                 <td data-label="Status">
                   <StatusBadge status={item.status} />
+                  {item.flags?.includes("low") && item.status!=="low" && <StatusBadge status="low"/>}
                 </td>
                 <td data-label="Ações">
                   <div className="row-actions">
@@ -1378,14 +1421,14 @@ function ExportMenu({
             <FileSpreadsheet />
             <span>
               <strong>Planilha Excel</strong>
-              <small>Estoque completo em .xlsx</small>
+              <small>Custo do estoque em .xlsx</small>
             </span>
           </button>
           <button role="menuitem" onClick={() => choose("pdf")}>
             <FileText />
             <span>
               <strong>Relatório PDF</strong>
-              <small>Documento visual para impressão</small>
+              <small>Relatório de custo para impressão</small>
             </span>
           </button>
         </div>
@@ -2571,15 +2614,6 @@ function movementLabel(type: string) {
   };
   return labels[type.toLowerCase()] ?? type;
 }
-function alertDetail(item: StockItem) {
-  if (item.status === "expired")
-    return `Venceu há ${Math.abs(item.days_to_expiry ?? 0)} dias`;
-  if (item.status === "expiring") return `Vence em ${item.days_to_expiry} dias`;
-  if (item.status === "low")
-    return `${formatStockBalance(item)} · mínimo ${number.format(item.minimum_quantity)}`;
-  return "Saldo zerado";
-}
-
 function isVolumePackageStock(item: StockItem) {
   const count = item.package_count ?? item.gallon_count;
   const size = item.package_volume_liters ?? item.gallon_volume_liters ?? item.package_mass_kg;

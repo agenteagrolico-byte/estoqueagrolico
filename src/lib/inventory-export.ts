@@ -34,6 +34,12 @@ const statusLabels: Record<StockItem["status"], string> = {
   archived: "Arquivado",
 };
 
+function lotStatus(item:StockItem){
+  return item.flags?.length
+    ? item.flags.map(flag=>flag==="conversion_pending" ? "Conversão pendente" : statusLabels[flag]).join(" · ")
+    : statusLabels[item.status];
+}
+
 function filename(extension: "xlsx" | "pdf") {
   const stamp = new Intl.DateTimeFormat("sv-SE", {
     timeZone: "America/Sao_Paulo",
@@ -127,7 +133,7 @@ export async function exportInventoryXlsx({
     ext: { width: 74, height: 74 },
   });
   sheet.mergeCells("C1:M2");
-  sheet.getCell("C1").value = "RELATÓRIO DE ESTOQUE ATUAL";
+  sheet.getCell("C1").value = "RELATÓRIO DE CUSTO DO ESTOQUE";
   sheet.getCell("C1").font = {
     name: "Arial",
     size: 21,
@@ -160,7 +166,7 @@ export async function exportInventoryXlsx({
     [
       "A6:C6",
       "A7:C7",
-      "Valor em estoque",
+      "Custo em estoque",
       money.format(summary.inventory_value),
     ],
     ["D6:F6", "D7:F7", "Produtos ativos", String(summary.sku_count)],
@@ -168,13 +174,8 @@ export async function exportInventoryXlsx({
     [
       "J6:M6",
       "J7:M7",
-      "Alertas",
-      String(
-        summary.low_count +
-          summary.expiring_count +
-          summary.expired_count +
-          summary.out_count,
-      ),
+      "Lotes em atenção",
+      String(summary.attention_count ?? 0),
     ],
   ];
   summaries.forEach(([labelRange, valueRange, label, value]) => {
@@ -229,8 +230,8 @@ export async function exportInventoryXlsx({
     "Quilogramas por embalagem",
     "Lote",
     "Validade",
-    "Preço unitário",
-    "Valor total",
+    "Custo por unidade de estoque",
+    "Custo total",
     "Estoque mínimo",
     "Localização",
     "Data de registro",
@@ -253,7 +254,7 @@ export async function exportInventoryXlsx({
       bold: true,
       color: { argb: "FFFFFFFF" },
     };
-    cell.alignment = { vertical: "middle", horizontal: "left" };
+    cell.alignment = { vertical: "middle", horizontal: "left", wrapText: true };
   });
 
   items.forEach((item, index) => {
@@ -274,7 +275,7 @@ export async function exportInventoryXlsx({
       item.minimum_quantity,
       item.location || "Não informada",
       dateTime.format(new Date(item.created_at)),
-      statusLabels[item.status],
+      lotStatus(item),
       item.notes || "",
       dateTime.format(new Date(item.updated_at)),
     ]);
@@ -347,8 +348,8 @@ export async function exportInventoryPdf({
     compress: true,
   });
   doc.setProperties({
-    title: "Estoque atual AgroLico",
-    subject: "Relatório completo do estoque atual",
+    title: "Custo do estoque AgroLico",
+    subject: "Relatório de custo do estoque atual",
     author: "AgroLico",
   });
 
@@ -361,7 +362,7 @@ export async function exportInventoryPdf({
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(16);
-    doc.text("RELATÓRIO DE ESTOQUE ATUAL", 34, 10);
+    doc.text("RELATÓRIO DE CUSTO DO ESTOQUE", 34, 10);
     doc.setTextColor(215, 229, 215);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
@@ -374,17 +375,12 @@ export async function exportInventoryPdf({
 
   drawHeader();
   const summaryCards = [
-    ["VALOR EM ESTOQUE", money.format(summary.inventory_value)],
+    ["CUSTO EM ESTOQUE", money.format(summary.inventory_value)],
     ["PRODUTOS ATIVOS", String(summary.sku_count)],
     ["LOTES COM SALDO", String(summary.lot_count)],
     [
-      "ALERTAS",
-      String(
-        summary.low_count +
-          summary.expiring_count +
-          summary.expired_count +
-          summary.out_count,
-      ),
+      "LOTES EM ATENÇÃO",
+      String(summary.attention_count ?? 0),
     ],
   ];
   summaryCards.forEach(([label, value], index) => {
@@ -413,8 +409,8 @@ export async function exportInventoryPdf({
         "Tamanho/emb.",
         "Lote",
         "Validade",
-        "Preço unit.",
-        "Valor",
+        "Custo unit.",
+        "Custo total",
         "Mínimo",
         "Localização",
         "Data de registro",
@@ -438,12 +434,12 @@ export async function exportInventoryPdf({
         : `${number.format(item.package_volume_liters ?? item.gallon_volume_liters ?? item.package_mass_kg!)} ${item.package_mass_kg != null ? "KG" : "L"}`,
       item.batch_number || "—",
       formatDate(item.expires_on),
-      item.unit_price ? money.format(item.unit_price) : "Não informado",
+      item.unit_price ? `${money.format(item.unit_price)} / ${item.unit}` : "Não informado",
       item.unit_price ? money.format(item.line_total) : "A calcular",
       number.format(item.minimum_quantity),
       item.location || "—",
       dateTime.format(new Date(item.created_at)),
-      statusLabels[item.status],
+      lotStatus(item),
       item.notes || "—",
     ]),
     theme: "grid",

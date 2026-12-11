@@ -279,9 +279,21 @@ function refresh(item: StockItem): StockItem {
       )
     : null;
   const archived = item.status === "archived";
+  const flags: NonNullable<StockItem["flags"]> = [];
+  if (!archived) {
+    if (item.quantity <= 0) flags.push("out_of_stock");
+    else {
+      if (days !== null && days < 0) flags.push("expired");
+      else if (days !== null && days <= 30) flags.push("expiring");
+      if (item.minimum_quantity > 0 && item.quantity <= item.minimum_quantity) flags.push("low");
+      if (/^(UN|UND|UNIDADES?|GL|GAL|GALÃO|BD[0-9.,]*|BALDES?)$/i.test(item.unit) && item.package_volume_liters == null && item.package_mass_kg == null && item.gallon_volume_liters == null) flags.push("conversion_pending");
+    }
+  }
   return {
     ...item,
     days_to_expiry: days,
+    flags,
+    conversion_pending: flags.includes("conversion_pending"),
     status: statusFor(item.quantity, item.minimum_quantity, days, archived),
     line_total: item.quantity * item.unit_price,
     sale_line_total: item.quantity * item.sale_unit_price,
@@ -307,6 +319,8 @@ export function getDemoDashboard(
       );
     const statusMatches =
       filter === "all" ||
+      (filter === "attention" && Boolean(item.flags?.length)) ||
+      item.flags?.some(flag=>flag===filter) ||
       (filter === "unpriced" && item.status !== "archived" && (!item.unit_price || !item.sale_unit_price)) ||
       (filter === "active"
         ? item.status !== "archived"
@@ -331,9 +345,14 @@ export function getDemoDashboard(
       sale_unit_price: [a.sale_unit_price, b.sale_unit_price],
       sale_line_total: [a.sale_line_total, b.sale_line_total],
       created_at: [a.created_at, b.created_at],
-      invoice: [a.source_type, b.source_type],
+      invoice: [a.invoice_number ?? "", b.invoice_number ?? ""],
       status: [statusRank[a.status], statusRank[b.status]],
     };
+    if (sortBy === "invoice") {
+      if (!a.invoice_number || !b.invoice_number) return Number(!a.invoice_number)-Number(!b.invoice_number) || a.description.localeCompare(b.description);
+      const digits=(s:string)=>s.replace(/\D/g,"");
+      return (digits(a.invoice_number).localeCompare(digits(b.invoice_number),"pt-BR",{numeric:true}) || a.invoice_number.localeCompare(b.invoice_number)) * direction;
+    }
     const [left, right] = values[sortBy];
     return (left < right ? -1 : left > right ? 1 : a.description.localeCompare(b.description, "pt-BR")) * direction;
   });
@@ -353,7 +372,9 @@ export function getDemoDashboard(
         (sum, item) => sum + item.sale_line_total,
         0,
       ),
-      low_count: active.filter((item) => item.status === "low").length,
+      low_count: active.filter(item=>item.flags?.includes("low")).length,
+      attention_count: active.filter(item=>item.flags?.length).length,
+      conversion_pending_count: active.filter(item=>item.conversion_pending).length,
       expiring_count: active.filter((item) => item.status === "expiring")
         .length,
       expired_count: active.filter((item) => item.status === "expired").length,
