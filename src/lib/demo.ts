@@ -1,3 +1,4 @@
+import { stockLabel, type UnitChangeRequest } from "./unit-change";
 import type {
   DashboardData,
   InventorySortKey,
@@ -424,6 +425,8 @@ export function mutateDemo(payload: Record<string, unknown>) {
     return { success: false, message: "Item de demonstração não encontrado." };
   const current = items[index];
   if (action === "edit") {
+    if (String(payload.unit).trim().toUpperCase() !== current.unit.trim().toUpperCase())
+      return {success:false,message:"Altere a unidade pela operação de conversão."};
     items[index] = refresh({
       ...current,
       description: String(payload.description),
@@ -478,6 +481,33 @@ export function mutateDemo(payload: Record<string, unknown>) {
     );
   }
   return { success: true };
+}
+
+export function demoUnitChange(p:UnitChangeRequest & {preview?:boolean}) {
+  const i=items.findIndex(row=>row.stock_item_id===p.stock_item_id);
+  const item=items[i];
+  if(!item) throw new Error("Lote não encontrado.");
+  const expected={unit:item.unit,quantity:item.quantity,cost:item.unit_price,sale:item.sale_unit_price,minimum:item.minimum_quantity,
+    volume:item.package_volume_liters??null,mass:item.package_mass_kg??null};
+  const factor=p.action==="relabel"?1:Number(p.old_size)/Number(p.new_size);
+  if(!(factor>0&&Number.isFinite(factor))) throw new Error("Informe o conteúdo de cada embalagem.");
+  const quantity=Number((item.quantity*factor).toFixed(4));
+  const minimum=Number((item.minimum_quantity*factor).toFixed(4));
+  const cost=Number((item.unit_price/factor).toFixed(6));
+  const sale=Number((item.sale_unit_price/factor).toFixed(6));
+  const unit=stockLabel(p.target_unit);
+  const quote={success:true,expected,quantity,minimum,cost,sale,unit,old_size:p.old_size??1,new_size:p.new_size??1};
+  if(p.preview)return quote;
+  if(JSON.stringify(expected)!==JSON.stringify(p.expected)||!p.reason?.trim())throw new Error("Confira a prévia e a justificativa.");
+  const pkg=unit!==p.dimension;
+  items[i]=refresh({...item,unit,quantity,minimum_quantity:minimum,unit_price:cost,sale_unit_price:sale,
+    ...(p.action==="convert"?{package_unit:pkg?unit:null,package_count:pkg?quantity:null,
+      package_mass_kg:pkg&&p.dimension==="KG"?p.new_size:null,package_volume_liters:pkg&&p.dimension==="L"?p.new_size:null,
+      gallon_volume_liters:null,gallon_count:null,quantity_liters:p.dimension==="L"?quantity*Number(p.new_size):null,
+      quantity_kg:p.dimension==="KG"?quantity*Number(p.new_size):null}:{}),
+  });
+  addMovement(items[i],"edit",0,p.reason);
+  return quote;
 }
 
 export function attachDemoDocuments(stockItemId: string, files: File[]) {

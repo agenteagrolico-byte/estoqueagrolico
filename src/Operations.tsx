@@ -3,7 +3,7 @@ import { supabase } from "./lib/supabase";
 import { FollowUp, ReviewWork } from "./PendingWork";
 import { usePendingWork, type PendingWork } from "./lib/pendingWork";
 
-type Lot = { id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean };
+type Lot = { id: string; name: string; description: string; qty: number; unit: string; liters: number|null; kg: number|null; expiry: string|null; batch: string|null; nf: string|null; original: string|null; issuer: string|null; code: string|null; presentation: string|null; volume: number|null; mass: number|null; identity_status?:string; packaged: boolean; package_measure_units: string[] };
 type Amount = {name:string; quantity:number; unit:string; reason?:string};
 type Line = {row:number; ignored?:boolean; name:string|null; recipe:string|null; calculations:string|null; posted:Amount|null; pending:Amount|null; lots:{nf:string|null;batch:string|null;quantity:number;unit:string}[]|null};
 type Book = {id:string;operation:string|null;day:string|null;farm:string|null;photo:string;request:string|null;status:string|null;editable:boolean;blockers:string[]|null;lines:Line[]};
@@ -11,7 +11,7 @@ type Snapshot = {lots:Lot[];books:Book[]};
 type Selection = {lot:Lot; task?:"size"|"name"} | {book:Book;line:Line};
 const number = (n:number) => n.toLocaleString("pt-BR",{maximumFractionDigits:4});
 const key = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
-const pendingSize = (lot:Lot) => lot.packaged && lot.volume == null && lot.mass == null && lot.qty > 0;
+const pendingSize = (lot:Lot) => lot.package_measure_units?.length > 0 && lot.volume == null && lot.mass == null && lot.qty > 0;
 const lineBlocker = (book:Book,row:number) => book.blockers?.find(message=>new RegExp("^Linha "+row+"(?:\\D|$)").test(message));
 const title = (b:Book) => [b.operation || "Caderno de campo",b.day?.split("-").reverse().join("/"),b.farm].filter(Boolean).join(" · ");
 const demoData:Snapshot={books:[],lots:[]};
@@ -115,7 +115,7 @@ export default function Operations({writable,demo,revision}:{writable:boolean;de
     {lots.some(l=>l.identity_status==="needs_confirmation") && <details><summary>Confirmar nomes de produtos ({lots.filter(l=>l.identity_status==="needs_confirmation").length})</summary>
       <p>Compare a descrição fiscal com o nome do produto e registre a grafia correta.</p>{lots.filter(l=>l.identity_status==="needs_confirmation").map(l=>lotRow(l,"name"))}</details>}
     {lots.some(pendingSize) && <details><summary>Informar conteúdo das embalagens ({lots.filter(pendingSize).length})</summary>
-      <p>Informe quantos litros ou quilos contém uma embalagem para que o sistema consiga dar baixa na unidade do caderno.</p>{lots.filter(pendingSize).map(l=>lotRow(l,"size"))}</details>}
+      <p>Informe o conteúdo por embalagem conforme a apresentação do item na nota fiscal.</p>{lots.filter(pendingSize).map(l=>lotRow(l,"size"))}</details>}
     {followUps.loaded && !nfTracking.length && !waitingBooks.length && !books.some(b=>b.status==="blocked") && !lots.some(l=>pendingSize(l)||l.identity_status==="needs_confirmation") && !followUps.error && <p>Nenhuma pendência de caderno ou cadastro.</p>}
   </div>}
   {data && tab==="Cadernos" && <>
@@ -183,17 +183,27 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
   const [stock,setStock]=useState("");
   const [name,setName]=useState("");
   const [amount,setAmount]=useState("");
-  const [unit,setUnit]=useState("L");
+  const measureUnits=reference ? reference.package_measure_units ?? [] : ["L","KG","UN","GL","BD","BD20","G","ML"];
+  const [unit,setUnit]=useState(reference?.mass && measureUnits.includes("KG") ? "KG" : measureUnits[0] ?? "");
   const [evidence,setEvidence]=useState("");
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const blocker="line" in selection ? lineBlocker(selection.book,selection.line.row) : undefined;
   const needsTotal=!!blocker && /leituras diferentes|quantidade total ausente|unidades diferentes ou incompletas/i.test(blocker);
-  const others=reference&&reference.issuer&&reference.code&&(reference.presentation||reference.volume||reference.mass)?lots.filter(l=>l.id!==reference.id && l.issuer===reference.issuer && l.code===reference.code && l.name===reference.name && l.unit===reference.unit && l.presentation===reference.presentation && l.volume===reference.volume && l.mass===reference.mass):[];
+  const sizing = task==="size" || Boolean(amount);
+  const others=reference&&reference.issuer&&reference.code&&(reference.presentation||reference.volume||reference.mass)?lots.filter(l=>l.id!==reference.id && l.issuer===reference.issuer && l.code===reference.code && l.name===reference.name && l.unit===reference.unit && l.presentation===reference.presentation && l.volume===reference.volume && l.mass===reference.mass
+    && (!sizing || l.package_measure_units?.includes(unit))):[];
+  const selectedIds=reference ? [reference.id,...others.filter(l=>ids.includes(l.id)).map(l=>l.id)] : [];
+  function changeMeasure(value:string,dimension:string){
+    setAmount(value);setUnit(dimension);
+    if(reference && (task==="size" || value)) {
+      setIds(current=>current.filter(id=>id===reference.id || lots.some(l=>l.id===id && l.package_measure_units?.includes(dimension))));
+    }
+  }
   async function save(event:FormEvent){
     event.preventDefault();if(busy)return;setBusy(true);setError("");
     try{
-      const p="line" in selection?{kind:"line",request:selection.book.request,row:selection.line.row,stock_id:stock,quantity:amount||null,unit:amount?unit:null,evidence}:{kind:"lots",ids,name:name.trim()||null,size:amount||null,unit,evidence};
+      const p="line" in selection?{kind:"line",request:selection.book.request,row:selection.line.row,stock_id:stock,quantity:amount||null,unit:amount?unit:null,evidence}:{kind:"lots",ids:selectedIds,name:name.trim()||null,size:amount||null,unit,evidence};
       const res=await supabase!.rpc("agrolico_ops_resolve_v1",{p});
       if(res.error)throw res.error;
       if("line" in selection && !res.data?.lines?.[selection.line.row]?.movement_id){
@@ -208,7 +218,7 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
   {"line" in selection && <p>{selection.line.name} · {selection.line.pending ? number(selection.line.pending.quantity)+" "+(selection.line.pending.unit??"") : selection.line.calculations} · {title(selection.book)}</p>}
   {blocker && !error && <p>{blocker}</p>}
   {reference?<><p>Descrição fiscal: {reference.original || reference.description}</p>{task!=="size" && <label>Nome confirmado<input value={name} onChange={e=>setName(e.target.value)}/></label>}</>:<label>Lote de origem<select required value={stock} onChange={e=>setStock(e.target.value)}><option value="">Escolha a entrada</option>{lots.filter(l=>l.qty>0).map(l=><option key={l.id} value={l.id}>{l.name} · {l.nf?"NF "+l.nf:"Avulso"} · {l.batch || l.expiry || "Sem lote"} · {number(l.qty)} {l.unit}</option>)}</select></label>}
-  {(!reference || reference.packaged && task!=="name") && <><label>{reference?"Conteúdo por embalagem":needsTotal?"Confirmar quantidade total aplicada":"Corrigir quantidade aplicada, se necessário"}<input type="number" required={needsTotal} step="any" min="0.000001" value={amount} onChange={e=>setAmount(e.target.value)}/></label><label>Unidade<select value={unit} onChange={e=>setUnit(e.target.value)}>{(reference?["L","KG"]:["L","KG","UN","GL","BD","BD20","G","ML"]).map(v=><option key={v}>{v}</option>)}</select></label></>}
+  {(!reference || measureUnits.length>0 && task!=="name") && <><label>{reference?"Conteúdo por embalagem":needsTotal?"Confirmar quantidade total aplicada":"Corrigir quantidade aplicada, se necessário"}<input type="number" required={needsTotal || task==="size"} step={reference?"0.0001":"any"} min={reference?"0.0001":"0.000001"} value={amount} onChange={e=>changeMeasure(e.target.value,unit)}/></label><label>Unidade<select value={unit} onChange={e=>changeMeasure(amount,e.target.value)}>{measureUnits.map(v=><option key={v}>{v}</option>)}</select></label></>}
   {!!others.length && <fieldset><legend>Aplicar também a lotes equivalentes</legend>{others.map(l=><label key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setIds(e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id))}/>NF {l.nf} · {l.batch || l.expiry || l.id.slice(0,8)}</label>)}</fieldset>}
   <label>Evidência da correção<input required value={evidence} onChange={e=>setEvidence(e.target.value)} placeholder="Ex.: embalagem confirmada no XML da NF"/></label>
   {error && <p role="alert">{error}</p>}<button className="primary-button" disabled={busy||!evidence.trim()||(reference?!name.trim()&&!amount:!stock)}>{busy?"Registrando…":"Aplicar correção"}</button> <button type="button" className="secondary-button" disabled={busy} onClick={close}>Cancelar</button>

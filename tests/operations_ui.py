@@ -19,6 +19,10 @@ def encode(obj):
 token = encode({"alg":"HS256","typ":"JWT"})+"."+encode({"sub":user["id"],"exp":expiry,"iat":expiry-3600,"role":"authenticated"})+".dGVzdA"
 session = {"access_token":token,"refresh_token":"local-test","user":user,"token_type":"bearer","expires_at":expiry,"expires_in":3600}
 lot = {"id":"fixture","name":"Roundup Original","description":"Roundup","qty":7,"unit":"UN","liters":140,"kg":None,"volume":20,"mass":None,"packaged":True,"nf":"12.543","original":"ROUNDUP GL","presentation":"Galão"}
+size_lots = [{**lot,"id":"pack-"+u,"name":"Teste embalagem "+u,"unit":u,"volume":None,"liters":None,
+              "issuer":"fixture-issuer","code":"fixture-code",
+              "package_measure_units":(["L","KG"] if u=="UN" else ["L"])} for u in ("BD","GL","UN")]
+size_lots.append({**size_lots[-1],"id":"converted-pack","package_measure_units":[]})
 line = {"row":1,"name":"Roundup","recipe":"1260","pending":{"name":"Roundup","quantity":2,"unit":"L","reason":"Vínculo pendente"},"lots":[]}
 book = {"id":"book","photo":"teste.png","request":"req","editable":True,"operation":"Aplicação teste","status":"blocked","lines":[line],"blockers":[]}
 
@@ -41,7 +45,7 @@ with sync_playwright() as pw:
             if url.hostname in ("127.0.0.1","localhost"):
                 return route.continue_()
             rpc = url.path.split("/")[-1]
-            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot],"books":[book]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot,*size_lots],"books":[book]},"agrolico_inventory_movements_v1":[]}.get(rpc)
             if rpc == "agrolico_ops_pending_work_v1":
                 opened="2026-10-29T12:00:00Z"
                 result=[
@@ -66,6 +70,10 @@ with sync_playwright() as pw:
                 blank["ignored"] = True
                 result = {"ignored":True}
             if rpc == "agrolico_ops_resolve_v1":
+                pack = route.request.post_data_json["p"]
+                if pack["kind"]=="lots":
+                    assert role=="manager" and pack["ids"]==["pack-UN"] and pack["unit"]=="KG" and pack["size"]=="2.5"
+                    return route.fulfill(json={"message":"Correção de conteúdo registrada."})
                 writes.append(route.request.post_data_json["p"])
                 if len(writes) == 1:
                     result = {"line_status":"pending","message":"Saldo insuficiente no lote escolhido.","lines":{}}
@@ -93,6 +101,21 @@ with sync_playwright() as pw:
         assert photo.evaluate("img => img.complete && img.naturalWidth > 0")
         if role=="manager":
             blank_row = page.locator(".ops-row").filter(has_text="Produto a identificar")
+            page.get_by_text("Informar conteúdo das embalagens (3)",exact=True).click()
+            for native in ("BD","GL","UN"):
+                row=page.locator(".ops-row").filter(has_text="Teste embalagem "+native)
+                row.get_by_role("button",name="Informar conteúdo").click()
+                form=page.get_by_role("dialog")
+                units=form.get_by_role("combobox")
+                expect(units.locator("option")).to_have_text(["L","KG"] if native=="UN" else ["L"])
+                expect(form.get_by_text("Aplicar também a lotes equivalentes")).to_have_count(0)
+                if native=="UN":
+                    units.select_option("KG")
+                    form.get_by_label("Conteúdo por embalagem").fill("2.5")
+                    form.get_by_label("Evidência da correção").fill("Conteúdo do saco confirmado na nota.")
+                    form.get_by_text("Aplicar correção",exact=True).click()
+                else: form.get_by_role("button",name="Cancelar").click()
+                expect(form).to_have_count(0)
             blank_row.get_by_role("button",name="Excluir linha").click()
             page.get_by_role("button",name="Cancelar").click()
             blank_row.get_by_role("button",name="Excluir linha").click()

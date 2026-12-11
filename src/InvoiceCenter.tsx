@@ -1,4 +1,5 @@
 import { downloadDocument } from "./lib/download-document";
+import { reconcileInvoice, showInvoiceValue, type InvoiceConflict } from "./lib/invoice-reconciliation";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -614,6 +615,8 @@ function InvoiceReviewModal({
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [openItems, setOpenItems] = useState<Set<string>>(new Set());
+  const [conflicts, setConflicts] = useState<InvoiceConflict[]>([]);
+  const [revisionNotice, setRevisionNotice] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -631,6 +634,8 @@ function InvoiceReviewModal({
       setItemsForm(structuredClone(loaded.items));
       setOpenItems(new Set(loaded.items.length ? [loaded.items[0].id] : []));
       setDirty(false);
+      setConflicts([]);
+      setRevisionNotice("");
     }
     setLoading(false);
   }, [demoMode, documentId]);
@@ -670,8 +675,31 @@ function InvoiceReviewModal({
     setDirty(true);
   }
 
+  function receiveConcurrentEdit(latest: InvoiceDetail, proposedItems: InvoiceItemFields[]) {
+    if (!detail || !documentForm) return;
+    const merged = reconcileInvoice(detail, latest, documentForm, proposedItems,
+      headerGroups.flatMap(group => group.fields), itemFields);
+    setDocumentForm(merged.document);
+    setItemsForm(merged.items);
+    setDetail(latest);
+    setDirty(merged.dirty);
+    setConflicts(merged.conflicts);
+    setRevisionNotice(latest.document.panel_validation_status !== "pending"
+      ? "A nota já recebeu uma decisão. Confira os dados gravados."
+      : "A nota mudou em outra sessão. Confira os dados atualizados antes de gravar.");
+  }
+
+  function resolveField(conflict: InvoiceConflict, useMine: boolean) {
+    if (useMine && !conflict.locked) {
+      if (conflict.itemId) updateItem(conflict.itemId, conflict.field, conflict.mine);
+      else updateDocument(conflict.field, conflict.mine);
+    }
+    setConflicts(current => current.filter(entry => entry !== conflict));
+  }
+
   async function save(event?: FormEvent) {
     event?.preventDefault();
+    if (saving || conflicts.length) return;
     setError("");
     if (!documentForm || reason.trim().length < 5) {
       setError("Informe o motivo da correção com pelo menos 5 caracteres.");
@@ -724,13 +752,16 @@ function InvoiceReviewModal({
       {
         p: {
           document_id: documentId,
+          expected_revision: detail?.revision,
           reason,
           document: documentForm,
           items: preparedItems,
         },
       },
     );
-    if (rpcError || !result?.success)
+    if (!rpcError && result?.conflict && result.current)
+      receiveConcurrentEdit(result.current, preparedItems);
+    else if (rpcError || !result?.success)
       setError(
         rpcError?.message ||
           result?.message ||
@@ -745,6 +776,7 @@ function InvoiceReviewModal({
   }
 
   async function review(action: "approve" | "reject") {
+    if (saving || conflicts.length) return;
     setError("");
     if (dirty) {
       setError("Salve as correções antes de concluir a validação.");
@@ -771,9 +803,11 @@ function InvoiceReviewModal({
     }
     const { data: result, error: rpcError } = await supabase!.rpc(
       "agrolico_inventory_review_invoice_v1",
-      { p: { document_id: documentId, action, reason } },
+      { p: { document_id: documentId, action, reason, expected_revision: detail?.revision } },
     );
-    if (rpcError || !result?.success) {
+    if (!rpcError && result?.conflict && result.current) {
+      receiveConcurrentEdit(result.current, itemsForm);
+    } else if (rpcError || !result?.success) {
       const blockers = Array.isArray(result?.blockers)
         ? ` ${result.blockers.join("; ")}.`
         : "";
@@ -951,7 +985,7 @@ function InvoiceReviewModal({
                       key={field.key}
                       field={field}
                       value={documentForm[field.key]}
-                      disabled={!canEdit}
+                      disabled={!canEdit || saving || conflicts.length > 0}
                       onChange={(value) => updateDocument(field.key, value)}
                     />
                   ))}
@@ -1029,7 +1063,7 @@ function InvoiceReviewModal({
                                 field={field}
                                 value={item[field.key]}
                                 disabled={
-                                  !canEdit ||
+                                  !canEdit || saving || conflicts.length > 0 ||
                                   (!!field.stockCritical &&
                                     item.stock_registered)
                                 }
@@ -1047,12 +1081,24 @@ function InvoiceReviewModal({
               </section>
 
               <section className="review-decision">
+                {revisionNotice && <div role="alert" className="invoice-reconciliation">
+                  <strong>{revisionNotice}</strong>
+                  {conflicts.map(field => <div className="invoice-conflict-field" key={JSON.stringify([field.itemId,field.field])}>
+                    <strong>{field.label}</strong>
+                    <p>Versão atual · {showInvoiceValue(field.current)}</p>
+                    <p>Sua edição · {showInvoiceValue(field.mine)}</p>
+                    <div>
+                      <button type="button" className="secondary-button" onClick={()=>resolveField(field,false)}>Usar versão atual</button>
+                      {!field.locked && <button type="button" className="secondary-button" onClick={()=>resolveField(field,true)}>Manter minha edição</button>}
+                    </div>
+                  </div>)}
+                </div>}
                 <label>
                   Motivo da correção ou decisão
                   <textarea
                     value={reason}
                     onChange={(event) => setReason(event.target.value)}
-                    disabled={!pending || user.role === "viewer"}
+                    disabled={saving || !pending || user.role === "viewer"}
                     placeholder="Ex.: valores conferidos com o DANFE original"
                   />
                 </label>
@@ -1076,7 +1122,7 @@ function InvoiceReviewModal({
                       <button
                         type="button"
                         className="reject-button"
-                        disabled={saving}
+                        disabled={saving || conflicts.length > 0}
                         onClick={() => review("reject")}
                       >
                         <XCircle />
@@ -1086,7 +1132,7 @@ function InvoiceReviewModal({
                     {canEdit && (
                       <button
                         className="secondary-button"
-                        disabled={saving || !dirty}
+                        disabled={saving || !dirty || conflicts.length > 0}
                       >
                         {saving ? (
                           <LoaderCircle className="spin" />
@@ -1100,7 +1146,7 @@ function InvoiceReviewModal({
                       <button
                         type="button"
                         className="primary-button"
-                        disabled={saving || dirty}
+                        disabled={saving || dirty || conflicts.length > 0}
                         onClick={() => review("approve")}
                       >
                         <FileCheck2 />

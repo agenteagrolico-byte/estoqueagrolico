@@ -1,4 +1,5 @@
 import { downloadDocument } from "./lib/download-document";
+import { UnitChangeDialog } from "./UnitChangeDialog";
 import {
   adjustmentPackage, adjustmentPreview, pendingOperation, releaseOperation, retainOperation,
   type Direction, type InventoryOperation,
@@ -841,6 +842,7 @@ function InventoryApp({
           mode={modal}
           item={selected}
           actorId={user.user_id}
+          canChangeUnit={canWrite}
           demoMode={demoMode}
           onClose={() => { setModal(null); load(); }}
           onSaved={(message) => {
@@ -1732,6 +1734,7 @@ function ItemModal({
   mode,
   item,
   actorId,
+  canChangeUnit,
   demoMode,
   onClose,
   onSaved,
@@ -1739,11 +1742,12 @@ function ItemModal({
   mode: "create" | "edit" | "adjust";
   item: StockItem | null;
   actorId: string;
+  canChangeUnit: boolean;
   demoMode: boolean;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
-  const [form, setForm] = useState<ItemForm>(() =>
+  const [originalForm] = useState<ItemForm>(() =>
     item
       ? {
           stock_item_id: item.stock_item_id,
@@ -1761,9 +1765,13 @@ function ItemModal({
         }
       : emptyForm,
   );
+  const [form, setForm] = useState(originalForm);
   const [direction, setDirection] = useState<Direction>("in");
+  const [changingUnit, setChangingUnit] = useState(false);
   const [quantityUnit, setQuantityUnit] = useState(item?.unit ?? "");
   const [invoiceFiles, setInvoiceFiles] = useState<File[]>([]);
+  const hasUnsavedEdits = invoiceFiles.length > 0 ||
+    (Object.keys(originalForm) as (keyof ItemForm)[]).some(key => form[key] !== originalForm[key]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [needsFreshLot, setNeedsFreshLot] = useState(false);
@@ -1976,6 +1984,10 @@ function ItemModal({
       setSaving(false);
     }
   }
+  if (changingUnit && item) {
+    return <UnitChangeDialog item={item} actor={actorId} demo={demoMode}
+      close={() => setChangingUnit(false)} done={onSaved}/>;
+  }
   return (
     <div
       className="modal-backdrop"
@@ -2112,10 +2124,19 @@ function ItemModal({
                 <input
                   required
                   value={form.unit}
+                  readOnly={mode === "edit"}
                   onChange={(e) => update("unit", e.target.value.toUpperCase())}
                   placeholder="UN, KG, L..."
                 />
               </label>
+              {mode === "edit" && canChangeUnit && <div>
+                <button type="button" className="secondary-button" disabled={hasUnsavedEdits}
+                  aria-describedby={hasUnsavedEdits ? "unit-unsaved-edits" : undefined}
+                  onClick={() => setChangingUnit(true)}>Alterar unidade do lote</button>
+                {hasUnsavedEdits && <p id="unit-unsaved-edits" role="status">
+                  Para alterar a unidade, salve a edição e os anexos ou clique em Cancelar para descartá-los. Depois, reabra o item.
+                </p>}
+              </div>}
               <label>
                 Lote
                 <input

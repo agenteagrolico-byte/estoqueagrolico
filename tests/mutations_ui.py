@@ -29,6 +29,7 @@ mass = {**batch,"stock_item_id":str(uuid.uuid4()),"description":"Saco de teste",
         "package_volume_liters":None,"package_mass_kg":5,"quantity_liters":None,"quantity_kg":35}
 receipts, calls, stored_paths, attachments = {}, [], [], []
 faults = {"upload": True,"attach": True,"adjust":True,"create":True}
+unit_requests = []
 
 def serve(route):
     url = urlparse(route.request.url)
@@ -41,6 +42,19 @@ def serve(route):
         summary = {"lot_count":2,"unpriced_count":0,"sku_count":2,"inventory_value":140,"sale_inventory_value":224,
                    "expiring_count":0,"expired_count":0,"low_count":0,"out_count":0}
         return route.fulfill(json={"summary":summary,"items":[batch,mass],"total":2,"page":1,"page_count":1})
+    if rpc == "agrolico_inventory_change_unit_v1":
+        p = route.request.post_data_json["p"]
+        expected = {"unit":"BD","quantity":2,"cost":100,"sale":160,"minimum":1,"volume":20,"mass":None}
+        if p.get("preview"):
+            assert p["action"] == "convert" and p["target_unit"] == "L" and p["old_size"] == 20
+            return route.fulfill(json={"success":True,"expected":expected,"quantity":40,"unit":"L",
+                "cost":5,"sale":8,"minimum":20,"old_size":20,"new_size":1})
+        assert p["expected"] == expected and p["reason"] == "Controlar o saldo em litros"
+        unit_requests.append(p)
+        if len(unit_requests) == 1:
+            return route.fulfill(status=502,json={"message":"Resposta interrompida após conversão"})
+        assert unit_requests[0] == p
+        return route.fulfill(json={"success":True,"stock_item_id":batch["stock_item_id"],"quantity":40,"unit":"L"})
     if rpc == "agrolico_inventory_mutate_v2":
         p = route.request.post_data_json["p"]
         key = p["operation_id"]
@@ -156,6 +170,39 @@ with sync_playwright() as pw:
     expect(dialog).to_have_count(0)
     assert calls[-1]["operation_id"] != calls[-2]["operation_id"] and calls[-1]["expected_package_size"] == 25
     assert len(receipts) == 5 and batch["quantity"] == 2.9
+    batch.update(quantity=2, package_count=2, package_volume_liters=20, quantity_liters=40, unit_price=100, sale_unit_price=160, minimum_quantity=1)
+    def open_edit():
+        inventory()
+        page.get_by_role("row").filter(has_text="Balde de teste").get_by_title("Editar item").click()
+        assert dialog.get_by_label("Unidade",exact=True).get_attribute("readonly") is not None
+    open_edit()
+    convert_button = dialog.get_by_role("button",name="Alterar unidade do lote")
+    description = dialog.get_by_label("Descrição do produto")
+    description.fill("Alteração em andamento")
+    expect(convert_button).to_be_disabled()
+    expect(dialog.get_by_role("status")).to_contain_text("salve a edição e os anexos")
+    description.fill("Balde de teste")
+    expect(convert_button).to_be_enabled()
+    attachments_input = dialog.locator('input[type="file"]')
+    attachments_input.set_input_files({"name":"rascunho.pdf","mimeType":"application/pdf","buffer":b"%PDF-1.4 fixture"})
+    expect(convert_button).to_be_disabled()
+    expect(dialog).to_contain_text("rascunho.pdf")
+    attachments_input.set_input_files([])
+    convert_button.click()
+    dialog.get_by_role("button",name="Calcular prévia").click()
+    expect(dialog).to_contain_text("Saldo: 2 BD → 40 L")
+    expect(dialog).to_contain_text("Custo unitário: R$ 100 → R$ 5")
+    expect(dialog).to_contain_text("Preço de venda unitário: R$ 160 → R$ 8")
+    expect(dialog).to_contain_text("Estoque mínimo: 1 BD → 20 L")
+    expect(dialog.get_by_role("button",name="Confirmar alteração")).to_be_disabled()
+    dialog.get_by_label("Justificativa").fill("Controlar o saldo em litros")
+    dialog.get_by_role("button",name="Confirmar alteração").click()
+    expect(dialog.get_by_role("button",name="Retomar alteração")).to_be_visible()
+    open_edit()
+    convert_button.click()
+    dialog.get_by_role("button",name="Retomar alteração").click()
+    expect(dialog).to_have_count(0)
+    assert len(unit_requests) == 2
     assert not errors,errors
     browser.close()
 print("OK: cadastro único, retomada após recarga, anexos parciais e ajustes em L/BD/KG")

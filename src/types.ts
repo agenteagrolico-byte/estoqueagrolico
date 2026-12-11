@@ -205,6 +205,7 @@ export type InvoiceItemFields = Record<string, unknown> & {
 };
 
 export type InvoiceDetail = {
+  revision?: string;
   document: InvoiceDocumentFields;
   items: InvoiceItemFields[];
   sources: InvoiceSource[];
