@@ -1,5 +1,19 @@
 # Painel de estoque AgroLico
 
+## Revisão de entrega
+
+Antes de editar, confira o estado do checkout com `git status` e compare o commit local com `origin/main` e com o commit de produção em `/versao.json`. Se o checkout estiver limpo e apenas atrasado, `git pull --ff-only` sincroniza a base.
+
+Ao revisar uma publicação, consulte no Supabase a última migração aplicada e execute o script com essa versão. Registre a saída junto com os testes da entrega. O script lê o commit e o identificador do deploy servido pelo domínio de produção.
+
+```sql
+select version, name from supabase_migrations.schema_migrations order by version desc limit 1;
+```
+
+```powershell
+./scripts/revisar_entrega_painel.ps1 -VersaoBanco $versaoConferida
+```
+
 Primeira versão do painel web conectado ao Supabase. Inclui autenticação, visão geral, estoque por lote, busca e filtros, cadastro, edição, entradas, saídas, ajuste de saldo, arquivamento e histórico auditável.
 
 ## Configuração

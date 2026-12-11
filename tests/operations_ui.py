@@ -34,6 +34,7 @@ with sync_playwright() as pw:
         page = browser.new_page(viewport={"width":width,"height":850},service_workers="block")
         page.set_default_timeout(8000)
         errors, writes = [], []
+        requests = []
         history = []
         page.on("pageerror", lambda e:errors.append(str(e)))
         page.add_init_script(f"sessionStorage.setItem('sb-{project}-auth-token',{json.dumps(json.dumps(session))});")
@@ -45,9 +46,24 @@ with sync_playwright() as pw:
             if url.hostname in ("127.0.0.1","localhost"):
                 return route.continue_()
             rpc = url.path.split("/")[-1]
-            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot,*size_lots],"books":[book],"pre_entry":[dict(id="pre-entry",number="999",blockers=["Conferir a unidade"])]},"agrolico_inventory_movements_v1":[]}.get(rpc)
-            if rpc == "agrolico_notebook_origin_options_v1":
-                result=[dict(id="fixture",same_product=True,recipe_match=True)]
+            requests.append(rpc)
+            assert rpc!="agrolico_ops_snapshot_v1"
+            header={k:book[k] for k in ("id","request","status","editable","operation")}
+            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_queue_v1":{"lots":size_lots,"books":[header],"pre_entry":[dict(id="pre-entry",number="999",blockers=["Conferir a unidade"])]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if rpc == "agrolico_ops_line_choices_v1":
+                result=[dict(lot,same_product=True,recipe_match=True)]
+            if rpc=="agrolico_ops_equivalent_lots_v1":
+                result=[size_lots[-1]]
+            if rpc=="agrolico_ops_book_page_v1":
+                payload=route.request.post_data_json
+                matches=not payload["p_search"] or payload["p_search"].casefold() in book["operation"].casefold()
+                rows=[dict(header,photo=book["photo"])] + [dict(header,id="extra-"+str(n),operation="Caderno "+str(n),photo="") for n in range(2,10)]
+                if payload["p_search"]:
+                    rows=[rows[0]] if matches else []
+                offset=(payload["p_page"]-1)*payload["p_size"]
+                result=dict(books=rows[offset:offset+payload["p_size"]],total=len(rows))
+            if rpc=="agrolico_ops_book_detail_v1":
+                result=dict(decisions=book.get("decisions",[]),followup=None) if route.request.post_data_json["p_history"] else book
             if rpc == "agrolico_ops_pending_work_v1":
                 opened="2026-10-29T12:00:00Z"
                 result=[
@@ -100,6 +116,8 @@ with sync_playwright() as pw:
             expect(page.get_by_role("button",name="Registrar acompanhamento")).to_have_count(0)
         page.get_by_text("Notas pendentes antes da entrada (1)").click()
         expect(page.get_by_role("button",name="Abrir nota na Central Fiscal")).to_be_visible()
+        assert "agrolico_ops_book_detail_v1" not in requests and "agrolico_ops_book_page_v1" not in requests
+        page.get_by_role("button",name="Conferir linhas e foto").click()
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
         photo = page.get_by_role("img",name="Foto original de Aplicação teste")
         expect(photo).to_be_visible()
@@ -145,14 +163,22 @@ with sync_playwright() as pw:
             expect(page.get_by_text("Escolher lote de origem",exact=True)).to_have_count(0)
         nav = page.get_by_role("navigation",name="Operações do estoque")
         expect(nav.get_by_role("button")).to_have_count(2)
+        start=len(requests)
         nav.get_by_role("button",name="Cadernos").click()
-        page.get_by_text("Histórico de decisões (1)").click()
+        history_button=page.get_by_text("Histórico de decisões",exact=True).first
+        expect(history_button).to_be_visible()
+        assert "agrolico_ops_book_detail_v1" not in requests[start:] and "agrolico_ops_queue_v1" not in requests[start:]
+        history_button.click()
         expect(page.get_by_text("Linha em branco",exact=True)).to_be_visible()
         expect(page.get_by_text("Operador de teste ·",exact=False)).to_be_visible()
         expect(photo).to_be_visible()
         expect(page.get_by_role("button",name="Escolher lote de origem")).to_have_count(0)
         expect(page.get_by_role("button",name="Excluir linha")).to_have_count(0)
         expect(page.get_by_text("Receituário 1260")).to_have_count(0)
+        pages=page.get_by_role("navigation",name="Páginas dos cadernos")
+        pages.get_by_role("button",name="Próxima").click()
+        expect(page.get_by_text("Caderno 9",exact=True)).to_be_visible()
+        expect(page.get_by_text("Caderno 2",exact=True)).to_have_count(0)
         page.get_by_label("Pesquisar cadernos").fill("inexistente")
         expect(page.get_by_text("Nenhum caderno encontrado.")).to_be_visible()
         page.get_by_role("button",name=re.compile(r"^Estoque(?:$|[, 0-9])")).first.click()

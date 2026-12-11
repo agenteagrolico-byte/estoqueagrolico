@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
+import { useOpsRead } from "./lib/useOpsRead";
 import { FollowUp, ReviewWork } from "./PendingWork";
 import { usePendingWork, type PendingWork } from "./lib/pendingWork";
 
@@ -7,23 +8,23 @@ type Lot = { conversion_pending?:boolean; source_type?:string; id: string; name:
 type Amount = {name:string; quantity:number; unit:string; reason?:string};
 type Line = {row:number; ignored?:boolean; name:string|null; recipe:string|null; calculations:string|null; posted:Amount|null; pending:Amount|null; lots:{nf:string|null;batch:string|null;quantity:number;unit:string}[]|null};
 type Decision={row:string;kind:string;reason:string;at:string;actor:string;change_reason?:string};
-type Book = {decisions?:Decision[];id:string;operation:string|null;day:string|null;farm:string|null;photo:string;request:string|null;status:string|null;editable:boolean;blockers:string[]|null;lines:Line[]};
+type BookTitle = {id:string;operation:string|null;day:string|null;farm:string|null};
+type QueueBook = BookTitle & {request:string|null;status:string|null;editable:boolean};
+type GalleryEntry = BookTitle & {photo:string};
+type Book = QueueBook & GalleryEntry & {blockers:string[]|null;lines:Line[]};
 type PendingName={id:string;row:number;name:string;at:string};
-type Snapshot = {pre_entry?:{id:string;number:string;names?:PendingName[];blockers:string[]}[];lots:Lot[];books:Book[]};
+type Snapshot = {pre_entry?:{id:string;number:string;names?:PendingName[];blockers:string[]}[];lots:Lot[];books:QueueBook[]};
 type Selection = {lot:Lot; task?:"size"|"name"} | {book:Book;line:Line};
 const number = (n:number) => n.toLocaleString("pt-BR",{maximumFractionDigits:4});
-const key = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
 const pendingSize = (lot:Lot) => lot.package_measure_units?.length > 0 && (lot.conversion_pending ?? (lot.volume == null && lot.mass == null && lot.qty > 0));
 const lineBlocker = (book:Book,row:number) => book.blockers?.find(message=>new RegExp("^Linha "+row+"(?:\\D|$)").test(message));
-const title = (b:Book) => [b.operation || "Caderno de campo",b.day?.split("-").reverse().join("/"),b.farm].filter(Boolean).join(" · ");
+const title = (b:BookTitle) => [b.operation || "Caderno de campo",b.day?.split("-").reverse().join("/"),b.farm].filter(Boolean).join(" · ");
 const demoData:Snapshot={books:[],lots:[]};
 
 export default function Operations({writable,demo,revision,onInvoice}:{onInvoice:(id:string)=>void;writable:boolean;demo:boolean;revision:number}) {
-  const [data,setData]=useState<Snapshot|null>(null);
-  const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [tab,setTab]=useState("Pendências");
-  const [query,setQuery]=useState("");
+  const [openBooks,setOpenBooks]=useState<string[]>([]);
   const [selection,setSelection]=useState<Selection|null>(null);
   const [removal,setRemoval]=useState<{book:Book;line:Line}|null>(null);
   const [reason,setReason]=useState("");
@@ -31,18 +32,11 @@ export default function Operations({writable,demo,revision,onInvoice}:{onInvoice
   const [removalError,setRemovalError]=useState("");
   const [refresh,setRefresh]=useState(0);
   const [review,setReview]=useState<{item:PendingWork;reprocess?:boolean}|null>(null);
-  const followUps=usePendingWork(demo,revision,refresh);
-  useEffect(()=>{
-    let live=true;
-    setError("");
-    async function fetchData(){
-      if(demo){setData(demoData);return;}
-      const res=await supabase!.rpc("agrolico_ops_snapshot_v1");
-      if(live){if(res.error)setError(res.error.message);else setData(res.data);}
-    }
-    void fetchData().catch(e=>{if(live)setError(String(e));});
-    return ()=>{live=false;};
-  },[demo,revision,refresh]);
+  const inQueue=tab==="Pendências";
+  const followUps=usePendingWork(demo,revision,refresh,inQueue);
+  const queue=useOpsRead<Snapshot>("agrolico_ops_queue_v1",{},revision+refresh,inQueue&&!demo);
+  const data=demo?demoData:queue.data;
+  const error=queue.error;
   const lots=data?.lots??[];
   async function removeLine(event:FormEvent){
     event.preventDefault();
@@ -63,12 +57,12 @@ export default function Operations({writable,demo,revision,onInvoice}:{onInvoice
   const bookTracking=new Map(followUps.rows.filter(w=>w.subject==="book").map(w=>[w.id,w]));
   const nfTracking=followUps.rows.filter(w=>w.subject!=="book");
   const waitingBooks=books.filter(b=>b.status==="awaiting_confirmation");
-  function bookFollowUp(b:Book,historyOnly=false) {
+  function bookFollowUp(b:QueueBook) {
     const item=b.request && bookTracking.get(b.request);
-    if(!item || (historyOnly && !item.history.length))return null;
-    return <FollowUp item={item} onReview={!historyOnly && writable?()=>setReview({item}):undefined}/>;
+    if(!item)return null;
+    return <FollowUp item={item} onReview={writable?()=>setReview({item}):undefined}/>;
   }
-  const gallery=books.filter(b=>key(title(b)).includes(key(query)));
+
   function lotRow(l:Lot,task?:"size"|"name"){
     return <div className="ops-row" key={l.id}><div><strong>{l.name}</strong><small>{[l.nf && "NF "+l.nf,l.batch && "Lote "+l.batch,l.expiry && "Validade "+l.expiry.split("-").reverse().join("/")].filter(Boolean).join(" · ") || "Cadastro avulso"}</small>
     <span>{number(l.qty)} {l.unit}{l.volume ? " · "+number(l.volume)+" L por embalagem" : l.mass ? " · "+number(l.mass)+" kg por embalagem" : ""}</span></div>
@@ -86,10 +80,24 @@ export default function Operations({writable,demo,revision,onInvoice}:{onInvoice
       {tab==="Pendências" && <button className="secondary-button" onClick={()=>{setRemoval({book:b,line});setReason("");setRemovalError("");}}>Excluir linha</button>}
     </div>}</div>;
   }
-  return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setQuery("");setNotice("");}}>{t}</button>)}</nav>
+  function bookDetails(b:QueueBook){
+    const open=openBooks.includes(b.id);
+    return <div key={b.id}><button type="button" className="secondary-button" aria-expanded={open}
+      onClick={()=>setOpenBooks(ids=>ids.includes(b.id)?ids.filter(id=>id!==b.id):[...ids,b.id])}>
+      {b.editable?"Conferir linhas e foto":title(b)}</button>
+      {open && <>{!b.editable && bookFollowUp(b)}
+        <BookLines book={b} revision={revision+refresh}>{detail=><div className="notebook-review"><NotebookPhoto book={detail}/><div>
+          {detail.lines.filter(l=>!l.ignored && (!detail.editable || !l.posted)).map(l=>bookRow(detail,l))}
+          {(!detail.editable || !detail.lines.length) && detail.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
+        </div></div>}</BookLines>
+        {!b.editable && writable && b.request && bookTracking.has(b.request) && <button className="secondary-button" onClick={()=>setReview({item:bookTracking.get(b.request!)!,reprocess:true})}>Reavaliar este caderno</button>}
+      </>}
+    </div>;
+  }
+  return <section className="panel ops"><nav aria-label="Operações do estoque">{["Pendências","Cadernos"].map(t=><button key={t} className={t===tab?"primary-button":"secondary-button"} aria-pressed={t===tab} onClick={()=>{setTab(t);setNotice("");}}>{t}</button>)}</nav>
   {error && <p role="alert">{error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}{notice && <p role="status">{notice}</p>}
-  {followUps.error && <p role="alert">Falha ao carregar acompanhamentos. {followUps.error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}
-  {!data && !error && <p>Carregando operações…</p>}
+  {inQueue && followUps.error && <p role="alert">Falha ao carregar acompanhamentos. {followUps.error} <button onClick={()=>setRefresh(v=>v+1)}>Tentar novamente</button></p>}
+  {inQueue && !data && !error && <p>Carregando operações…</p>}
   {data && tab==="Pendências" && <div className="work-queue">
     <h2>O que precisa de atenção?</h2>
     {!writable && <p>Seu acesso permite consultar as pendências. Um operador pode resolvê-las.</p>}
@@ -102,31 +110,19 @@ export default function Operations({writable,demo,revision,onInvoice}:{onInvoice
     {books.filter(b=>b.status==="blocked" && b.editable).map(b=><section key={b.id}>
       <h3>Completar a baixa · {title(b)}</h3>
       {bookFollowUp(b)}
-      <div className="notebook-review"><NotebookPhoto book={b}/><div>
-      {b.lines.filter(l=>!l.ignored && !l.posted).map(l=>bookRow(b,l))}
-      {!b.lines.length && <p>{b.blockers?.join(" ")}</p>}</div></div>
+      {bookDetails(b)}
     </section>)}
     {books.some(b=>b.status==="blocked" && !b.editable) && <details><summary>Revisar cadernos antigos ({books.filter(b=>b.status==="blocked" && !b.editable).length})</summary>
       <p>Abra um caderno e confira as anotações antes de autorizar a baixa dos produtos encontrados.</p>
-      {books.filter(b=>b.status==="blocked" && !b.editable).map(b=><details key={b.id}><summary>{title(b)}</summary>
-        {bookFollowUp(b)}
-        <div className="notebook-review"><NotebookPhoto book={b}/><div>
-        {b.lines.filter(l=>!l.ignored).map(l=>bookRow(b,l))}{b.blockers?.map((msg,i)=><small key={i}>{msg}</small>)}
-        </div></div>
-        {writable && b.request && bookTracking.has(b.request) && <button className="secondary-button" onClick={()=>setReview({item:bookTracking.get(b.request!)!,reprocess:true})}>Reavaliar este caderno</button>}
-      </details>)}</details>}
+      {books.filter(b=>b.status==="blocked" && !b.editable).map(bookDetails)}</details>}
     {lots.some(l=>l.identity_status==="needs_confirmation") && <details><summary>Confirmar nomes de produtos ({lots.filter(l=>l.identity_status==="needs_confirmation").length})</summary>
       <p>Compare a descrição fiscal com o nome do produto e registre a grafia correta.</p>{lots.filter(l=>l.identity_status==="needs_confirmation").map(l=>lotRow(l,"name"))}</details>}
     {lots.some(pendingSize) && <details><summary>Informar conteúdo das embalagens ({lots.filter(pendingSize).length})</summary>
       <p>Informe o conteúdo por embalagem conforme a apresentação do item na nota fiscal.</p>{lots.filter(pendingSize).map(l=>lotRow(l,"size"))}</details>}
     {followUps.loaded && !data.pre_entry?.length && !nfTracking.length && !waitingBooks.length && !books.some(b=>b.status==="blocked") && !lots.some(l=>pendingSize(l)||l.identity_status==="needs_confirmation") && !followUps.error && <p>Nenhuma pendência de caderno ou cadastro.</p>}
   </div>}
-  {data && tab==="Cadernos" && <>
-    <input aria-label="Pesquisar cadernos" placeholder="Operação, data ou propriedade" value={query} onChange={e=>setQuery(e.target.value)}/>
-    <div className="notebook-gallery">{gallery.map(b=><figure key={b.id}><figcaption>{title(b)}</figcaption><NotebookPhoto book={b}/>{bookFollowUp(b,true)}{!!b.decisions?.length && <details><summary>Histórico de decisões ({b.decisions.length})</summary>{b.decisions.map((d,i)=><div key={i} className="ops-row"><div><strong>Linha {d.row} · {d.kind==="ignore_line"?"Desconsiderada para baixa":"Conciliação de lote"}</strong><span>{d.reason}</span>{d.change_reason && <span>Troca de produto · {d.change_reason}</span>}<small>{d.actor} · {new Date(d.at).toLocaleString("pt-BR")}</small></div></div>)}</details>}</figure>)}</div>
-    {!gallery.length && <p>Nenhum caderno encontrado.</p>}
-  </>}
-  {selection && data && <Resolution selection={selection} lots={lots} close={()=>setSelection(null)} done={s=>{setSelection(null);setNotice(s);setRefresh(v=>v+1);}}/>}
+  {tab==="Cadernos" && <Gallery demo={demo} revision={revision+refresh}/>}
+  {selection && data && <Resolution selection={selection} close={()=>setSelection(null)} done={s=>{setSelection(null);setNotice(s);setRefresh(v=>v+1);}}/>}
   {review && <ReviewWork item={review.item} reprocess={review.reprocess} close={()=>setReview(null)} done={s=>{setReview(null);setNotice(s);setRefresh(v=>v+1);}}/>}
   {removal && <div className="modal-backdrop"><section className="modal ops" role="dialog" aria-modal="true" aria-label="Excluir linha"><form onSubmit={removeLine}>
     <h2>Excluir linha {removal.line.row} das pendências?</h2>
@@ -140,6 +136,46 @@ export default function Operations({writable,demo,revision,onInvoice}:{onInvoice
     <button type="button" className="secondary-button" disabled={removing} onClick={()=>setRemoval(null)}>Cancelar</button>
   </form></section></div>}
   </section>;
+}
+
+function ReadError({error,retry}:{error:string;retry:()=>void}){
+  return <p role="alert">{error} <button onClick={retry}>Tentar novamente</button></p>;
+}
+function BookLines({book,revision,children}:{book:QueueBook;revision:number;children:(b:Book)=>React.ReactNode}){
+  const {data,error,retry}=useOpsRead<Book>("agrolico_ops_book_detail_v1",{p_id:book.id,p_history:false},revision);
+  return error?<ReadError error={error} retry={retry}/>:data?<>{children(data)}</>:<p>Carregando linhas…</p>;
+}
+function BookHistory({book}:{book:GalleryEntry}){
+  const {data,error,retry}=useOpsRead<{decisions:Decision[];followup:PendingWork|null}>("agrolico_ops_book_detail_v1",{p_id:book.id,p_history:true},0);
+  if(error)return <ReadError error={error} retry={retry}/>;
+  if(!data)return <p>Carregando histórico…</p>;
+  return <>{data.followup && <FollowUp item={data.followup}/>}
+    {data.decisions.map((d,i)=><div key={i} className="ops-row"><div><strong>Linha {d.row} · {d.kind==="ignore_line"?"Desconsiderada para baixa":"Conciliação de lote"}</strong><span>{d.reason}</span>{d.change_reason && <span>Troca de produto · {d.change_reason}</span>}<small>{d.actor} · {new Date(d.at).toLocaleString("pt-BR")}</small></div></div>)}
+    {!data.followup && !data.decisions.length && <p>Nenhuma decisão registrada neste caderno.</p>}</>;
+}
+function GalleryBook({book}:{book:GalleryEntry}){
+  const [open,setOpen]=useState(false);
+  return <figure><figcaption>{title(book)}</figcaption><NotebookPhoto book={book}/>
+    <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Histórico de decisões</summary>
+      {open && <BookHistory book={book}/>}</details></figure>;
+}
+function Gallery({demo,revision}:{demo:boolean;revision:number}){
+  const [query,setQuery]=useState("");
+  const [search,setSearch]=useState("");
+  const [page,setPage]=useState(1);
+  const size=8;
+  useEffect(()=>{const timer=setTimeout(()=>{setSearch(query.trim());setPage(1);},200);return ()=>clearTimeout(timer);},[query]);
+  const {data,error,retry}=useOpsRead<{books:GalleryEntry[];total:number}>("agrolico_ops_book_page_v1",{p_search:search,p_page:page,p_size:size},revision,!demo);
+  const result=demo?{books:[],total:0}:data;
+  return <><input aria-label="Pesquisar cadernos" placeholder="Operação, data ou propriedade" value={query} onChange={e=>setQuery(e.target.value)}/>
+    {error?<ReadError error={error} retry={retry}/>:!result?<p>Carregando cadernos…</p>:<>
+      <div className="notebook-gallery">{result.books.map(b=><GalleryBook key={b.id} book={b}/>)}</div>
+      {!result.total && <p>Nenhum caderno encontrado.</p>}
+      {(result.total>size || page>1) && <nav aria-label="Páginas dos cadernos" className="pagination">
+        <span>Página {page} de {Math.max(1,Math.ceil(result.total/size))} · {result.total} cadernos</span><div>
+        <button disabled={page===1} onClick={()=>setPage(n=>n-1)}>Anterior</button>
+        <button disabled={page*size>=result.total} onClick={()=>setPage(n=>n+1)}>Próxima</button></div></nav>}
+    </>}</>;
 }
 
 function PendingNameForm({item,document,writable,done}:{item:PendingName;document:string;writable:boolean;done:()=>void}){
@@ -163,7 +199,7 @@ function PendingNameForm({item,document,writable,done}:{item:PendingName;documen
   </form>}</details>;
 }
 
-function NotebookPhoto({book}:{book:Book}){
+function NotebookPhoto({book}:{book:GalleryEntry}){
   const container=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState(false);
   const [url,setUrl]=useState("");
@@ -200,7 +236,7 @@ function NotebookPhoto({book}:{book:Book}){
   </div>;
 }
 
-function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];close:()=>void;done:(s:string)=>void}){
+function Resolution({selection,close,done}:{selection:Selection;close:()=>void;done:(s:string)=>void}){
   const reference="lot" in selection?selection.lot:null;
   const task="lot" in selection?selection.task:null;
   const [ids,setIds]=useState<string[]>(reference?[reference.id]:[]);
@@ -211,7 +247,9 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
   const [unit,setUnit]=useState(reference?.mass && measureUnits.includes("KG") ? "KG" : measureUnits[0] ?? "");
   const [changeProduct,setChangeProduct]=useState(false);
   const [changeReason,setChangeReason]=useState("");
-  const [choices,setChoices]=useState<{id:string;same_product:boolean;recipe_match:boolean}[]>([]);
+  const equivalents=useOpsRead<Lot[]>("agrolico_ops_equivalent_lots_v1",{p_id:reference?.id},0,Boolean(reference?.issuer && reference.code && (reference.presentation || reference.volume || reference.mass)));
+  const lots=equivalents.data??[];
+  const [choices,setChoices]=useState<(Lot & {same_product:boolean;recipe_match:boolean})[]>([]);
   const [optionsError,setOptionsError]=useState("");
   const [retryOptions,setRetryOptions]=useState(0);
   const request="book" in selection ? selection.book.request : null;
@@ -223,13 +261,13 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
     setChoices([]);setOptionsError("");
     void (async()=>{
       try {
-        const res=await supabase!.rpc("agrolico_notebook_origin_options_v1",{p_request:request,p_row:row,p_unit:desiredUnit});
+        const res=await supabase!.rpc("agrolico_ops_line_choices_v1",{p_request:request,p_row:row,p_unit:desiredUnit,p_change_product:changeProduct});
         if(res.error)throw new Error(res.error.message);
         if(active)setChoices(res.data);
       }catch(e){if(active)setOptionsError(String(e));}
     })();
     return ()=>{active=false;};
-  },[request,row,desiredUnit,retryOptions]);
+  },[request,row,desiredUnit,retryOptions,changeProduct]);
   const options=choices.filter(c=>changeProduct?!c.same_product:c.same_product);
   const chosen=options.find(c=>c.id===stock);
   const [evidence,setEvidence]=useState("");
@@ -264,8 +302,9 @@ function Resolution({selection,lots,close,done}:{selection:Selection;lots:Lot[];
   <h2>{reference?reference.name:"Escolher lote de origem"}</h2>
   {"line" in selection && <p>{selection.line.name} · {selection.line.pending ? number(selection.line.pending.quantity)+" "+(selection.line.pending.unit??"") : selection.line.calculations} · {title(selection.book)}</p>}
   {blocker && !error && <p>{blocker}</p>}
-  {reference?<><p>Descrição fiscal: {reference.original || reference.description}</p>{task!=="size" && <label>Nome confirmado<input value={name} onChange={e=>setName(e.target.value)}/></label>}</>:<><label><input type="checkbox" checked={changeProduct} onChange={e=>{setChangeProduct(e.target.checked);setStock("");setChangeReason("");}}/>Corrigir o produto informado no caderno</label>{changeProduct && <label>Justificativa da troca de produto<input required value={changeReason} onChange={e=>setChangeReason(e.target.value)}/></label>}{optionsError && <p role="alert">{optionsError} <button type="button" onClick={()=>setRetryOptions(v=>v+1)}>Tentar novamente</button></p>}<label>Lote de origem<select required value={stock} onChange={e=>setStock(e.target.value)}><option value="">Escolha a entrada</option>{options.map(c=>{const l=lots.find(v=>v.id===c.id);return l && <option key={l.id} value={l.id}>{l.name} · {l.nf?"NF "+l.nf:"Avulso"} · {l.batch || l.expiry || "Sem lote"} · {number(l.qty)} {l.unit}{c.recipe_match?" · Receituário correspondente":""}</option>})}</select></label>{!optionsError && !options.length && <small>Nenhum lote compatível disponível para esta seleção.</small>}</>}
+  {reference?<><p>Descrição fiscal: {reference.original || reference.description}</p>{task!=="size" && <label>Nome confirmado<input value={name} onChange={e=>setName(e.target.value)}/></label>}</>:<><label><input type="checkbox" checked={changeProduct} onChange={e=>{setChangeProduct(e.target.checked);setStock("");setChangeReason("");}}/>Corrigir o produto informado no caderno</label>{changeProduct && <label>Justificativa da troca de produto<input required value={changeReason} onChange={e=>setChangeReason(e.target.value)}/></label>}{optionsError && <p role="alert">{optionsError} <button type="button" onClick={()=>setRetryOptions(v=>v+1)}>Tentar novamente</button></p>}<label>Lote de origem<select required value={stock} onChange={e=>setStock(e.target.value)}><option value="">Escolha a entrada</option>{options.map(c=>{const l=c;return <option key={l.id} value={l.id}>{l.name} · {l.nf?"NF "+l.nf:"Avulso"} · {l.batch || l.expiry || "Sem lote"} · {number(l.qty)} {l.unit}{c.recipe_match?" · Receituário correspondente":""}</option>})}</select></label>{!optionsError && !options.length && <small>Nenhum lote compatível disponível para esta seleção.</small>}</>}
   {(!reference || measureUnits.length>0 && task!=="name") && <><label>{reference?"Conteúdo por embalagem":needsTotal?"Confirmar quantidade total aplicada":"Corrigir quantidade aplicada, se necessário"}<input type="number" required={needsTotal || task==="size"} step={reference?"0.0001":"any"} min={reference?"0.0001":"0.000001"} value={amount} onChange={e=>changeMeasure(e.target.value,unit)}/></label><label>Unidade<select value={unit} onChange={e=>changeMeasure(amount,e.target.value)}>{measureUnits.map(v=><option key={v}>{v}</option>)}</select></label></>}
+  {equivalents.error && <ReadError error={equivalents.error} retry={equivalents.retry}/>}
   {!!others.length && <fieldset><legend>Aplicar também a lotes equivalentes</legend>{others.map(l=><label key={l.id}><input type="checkbox" checked={ids.includes(l.id)} onChange={e=>setIds(e.target.checked?[...ids,l.id]:ids.filter(id=>id!==l.id))}/>NF {l.nf} · {l.batch || l.expiry || l.id.slice(0,8)}</label>)}</fieldset>}
   <label>Evidência da correção<input required value={evidence} onChange={e=>setEvidence(e.target.value)} placeholder="Ex.: embalagem confirmada no XML da NF"/></label>
   {error && <p role="alert">{error}</p>}<button className="primary-button" disabled={busy||!evidence.trim()||(reference?!name.trim()&&!amount:!chosen || changeProduct && !changeReason.trim())}>{busy?"Registrando…":"Aplicar correção"}</button> <button type="button" className="secondary-button" disabled={busy} onClick={close}>Cancelar</button>

@@ -8,11 +8,12 @@ export type PendingWork = {
   expires:string|null; state:string; contact:string; reason:string; history:Review[];
 };
 
-export function usePendingWork(demo:boolean,revision:number,refresh:number) {
+export function usePendingWork(demo:boolean,revision:number,refresh:number,enabled=true) {
   const [rows,setRows] = useState<PendingWork[]>([]);
   const [error,setError] = useState("");
   const [loaded,setLoaded] = useState(false);
   useEffect(()=>{
+    if(!enabled)return;
     let live=true, sequence=0;
     async function load() {
       const request=++sequence;
@@ -28,6 +29,6 @@ export function usePendingWork(demo:boolean,revision:number,refresh:number) {
     const onVisible=()=>{if(document.visibilityState==="visible")void load();};
     document.addEventListener("visibilitychange",onVisible);
     return ()=>{live=false;window.clearInterval(timer);document.removeEventListener("visibilitychange",onVisible);};
-  },[demo,revision,refresh]);
+  },[demo,revision,refresh,enabled]);
   return {rows,error,loaded};
 }
