@@ -484,6 +484,8 @@ function InventoryApp({
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
   const [modal, setModal] = useState<"create" | "edit" | "adjust" | null>(null);
   const [selected, setSelected] = useState<StockItem | null>(null);
+  const [inspect, setInspect] = useState<StockItem | null>(null);
+  const [reviewInvoice, setReviewInvoice] = useState<string | null>(null);
   const [invoiceItem, setInvoiceItem] = useState<StockItem | null>(null);
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
   const [toast, setToast] = useState("");
@@ -527,6 +529,7 @@ function InventoryApp({
 
   const canWrite = user.role !== "viewer";
   const openEdit = (item: StockItem) => {
+    if (!canWrite) { setInspect(item); return; }
     setSelected(item);
     setModal("edit");
   };
@@ -823,9 +826,9 @@ function InventoryApp({
                 onSort={changeSort}
               />
             )}
-            {view === "operations" && <Operations writable={canWrite} demo={demoMode} revision={revision} />}
+            {view === "operations" && <Operations onInvoice={id=>{setReviewInvoice(id);setView("invoices");}} writable={canWrite} demo={demoMode} revision={revision} />}
             {view === "invoices" && (
-              <InvoiceCenter key={revision}
+              <InvoiceCenter key={revision} initialDocument={reviewInvoice} clearInitial={()=>setReviewInvoice(null)}
                 user={user}
                 demoMode={demoMode}
                 onToast={setToast}
@@ -837,7 +840,10 @@ function InventoryApp({
         )}
       </main>
       <MobileDock view={view} onChange={setView} inventoryCount={data?.total} />
-      {modal && (
+      {inspect && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-label="Ficha do lote">
+        <h2>{inspect.description}</h2><p>Saldo · {formatPrimaryStockQuantity(inspect)}</p><p>Lote · {inspect.batch_number || "Não informado"}</p><p>Validade · {inspect.expires_on || "Não informada"}</p><p>Local · {inspect.location || "Não informado"}</p><p>Custo unitário · {inspect.unit_price>0 ? money.format(inspect.unit_price) : "Não informado"}</p><p>Preço de venda · {inspect.sale_unit_price>0 ? money.format(inspect.sale_unit_price) : "Não informado"}</p>
+        <button autoFocus className="secondary-button" onClick={()=>setInspect(null)}>Fechar ficha</button></section></div>}
+      {modal && canWrite && (
         <ItemModal
           mode={modal}
           item={selected}

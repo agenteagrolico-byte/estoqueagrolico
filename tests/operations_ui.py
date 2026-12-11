@@ -19,7 +19,7 @@ def encode(obj):
 token = encode({"alg":"HS256","typ":"JWT"})+"."+encode({"sub":user["id"],"exp":expiry,"iat":expiry-3600,"role":"authenticated"})+".dGVzdA"
 session = {"access_token":token,"refresh_token":"local-test","user":user,"token_type":"bearer","expires_at":expiry,"expires_in":3600}
 lot = {"id":"fixture","name":"Roundup Original","description":"Roundup","qty":7,"unit":"UN","liters":140,"kg":None,"volume":20,"mass":None,"packaged":True,"nf":"12.543","original":"ROUNDUP GL","presentation":"Galão"}
-size_lots = [{**lot,"id":"pack-"+u,"name":"Teste embalagem "+u,"unit":u,"volume":None,"liters":None,
+size_lots = [{**lot,"id":"pack-"+u,"name":"Teste embalagem "+u,"unit":u,"source_type":"AVULSO" if u=="UN" else "NF","nf":None if u=="UN" else "12.543","volume":None,"liters":None,
               "issuer":"fixture-issuer","code":"fixture-code",
               "package_measure_units":(["L","KG"] if u=="UN" else ["L"])} for u in ("BD","GL","UN")]
 size_lots.append({**size_lots[-1],"id":"converted-pack","package_measure_units":[]})
@@ -45,7 +45,9 @@ with sync_playwright() as pw:
             if url.hostname in ("127.0.0.1","localhost"):
                 return route.continue_()
             rpc = url.path.split("/")[-1]
-            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot,*size_lots],"books":[book]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            result = {"agrolico_inventory_me_v1":dict(user,role=role,display_name="Operador",active=True),"agrolico_ops_snapshot_v1":{"lots":[lot,*size_lots],"books":[book],"pre_entry":[dict(id="pre-entry",number="999",blockers=["Conferir a unidade"])]},"agrolico_inventory_movements_v1":[]}.get(rpc)
+            if rpc == "agrolico_notebook_origin_options_v1":
+                result=[dict(id="fixture",same_product=True,recipe_match=True)]
             if rpc == "agrolico_ops_pending_work_v1":
                 opened="2026-10-29T12:00:00Z"
                 result=[
@@ -68,11 +70,12 @@ with sync_playwright() as pw:
             if rpc == "agrolico_panel_ignore_notebook_line_v1":
                 assert route.request.post_data_json == {"p_request":"req","p_row":2,"p_reason":"Linha em branco"}
                 blank["ignored"] = True
+                book["decisions"]=[dict(row="2",kind="ignore_line",reason="Linha em branco",actor="Operador de teste",at="2026-12-11T12:00:00Z")]
                 result = {"ignored":True}
             if rpc == "agrolico_ops_resolve_v1":
                 pack = route.request.post_data_json["p"]
-                if pack["kind"]=="lots":
-                    assert role=="manager" and pack["ids"]==["pack-UN"] and pack["unit"]=="KG" and pack["size"]=="2.5"
+                if pack["kind"]=="standalone_size":
+                    assert role=="manager" and pack["stock_id"]=="pack-UN" and pack["unit"]=="KG" and pack["size"]=="2.5"
                     return route.fulfill(json={"message":"Correção de conteúdo registrada."})
                 writes.append(route.request.post_data_json["p"])
                 if len(writes) == 1:
@@ -95,6 +98,8 @@ with sync_playwright() as pw:
             expect(page.get_by_text("Responsável pelo acompanhamento · Responsável de teste",exact=True)).to_be_visible()
         else:
             expect(page.get_by_role("button",name="Registrar acompanhamento")).to_have_count(0)
+        page.get_by_text("Notas pendentes antes da entrada (1)").click()
+        expect(page.get_by_role("button",name="Abrir nota na Central Fiscal")).to_be_visible()
         expect(page.get_by_text("Vínculo pendente")).to_be_visible()
         photo = page.get_by_role("img",name="Foto original de Aplicação teste")
         expect(photo).to_be_visible()
@@ -141,6 +146,9 @@ with sync_playwright() as pw:
         nav = page.get_by_role("navigation",name="Operações do estoque")
         expect(nav.get_by_role("button")).to_have_count(2)
         nav.get_by_role("button",name="Cadernos").click()
+        page.get_by_text("Histórico de decisões (1)").click()
+        expect(page.get_by_text("Linha em branco",exact=True)).to_be_visible()
+        expect(page.get_by_text("Operador de teste ·",exact=False)).to_be_visible()
         expect(photo).to_be_visible()
         expect(page.get_by_role("button",name="Escolher lote de origem")).to_have_count(0)
         expect(page.get_by_role("button",name="Excluir linha")).to_have_count(0)
@@ -149,6 +157,13 @@ with sync_playwright() as pw:
         expect(page.get_by_text("Nenhum caderno encontrado.")).to_be_visible()
         page.get_by_role("button",name=re.compile(r"^Estoque(?:$|[, 0-9])")).first.click()
         expect(page.get_by_text("A calcular",exact=True)).to_be_visible()
+        if role=="viewer":
+            page.get_by_role("button",name=re.compile("Produto teste")).first.click()
+            detail=page.get_by_role("dialog",name="Ficha do lote")
+            expect(detail.get_by_text("Produto teste")).to_be_visible()
+            expect(detail.locator("input, select, textarea")).to_have_count(0)
+            expect(detail.get_by_role("button",name="Salvar")).to_have_count(0)
+            detail.get_by_role("button",name="Fechar ficha").click()
         with page.expect_download() as downloaded:
             page.get_by_role("button", name="Baixar nota").click()
         assert downloaded.value.suggested_filename=="NF-12543.pdf"
@@ -166,6 +181,11 @@ with sync_playwright() as pw:
         assert len(page.context.pages)==1
         assert not errors,errors
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width,page.evaluate("Array.from(document.querySelectorAll('*')).filter(e=>e.getBoundingClientRect().right>innerWidth+1).slice(0,14).map(e=>[e.tagName,e.className,e.clientWidth])"))
+        page.get_by_role("button",name="Operações",exact=True).click()
+        page.get_by_text("Notas pendentes antes da entrada (1)").click()
+        with page.expect_request(lambda req: req.url.endswith("/rpc/agrolico_inventory_invoice_detail_v1")) as opened:
+            page.get_by_role("button",name="Abrir nota na Central Fiscal").click()
+        assert "pre-entry" in opened.value.post_data_json.values()
         page.close()
     browser.close()
 print("OK: pendências, fotos originais, galeria, downloads e permissões em desktop e celular")

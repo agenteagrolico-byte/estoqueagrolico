@@ -232,10 +232,13 @@ const money = new Intl.NumberFormat("pt-BR", {
 });
 
 export default function InvoiceCenter({
+  initialDocument, clearInitial,
   user,
   demoMode,
   onToast,
 }: {
+  initialDocument: string | null;
+  clearInitial: () => void;
   user: AppUser;
   demoMode: boolean;
   onToast: (message: string) => void;
@@ -247,7 +250,7 @@ export default function InvoiceCenter({
   const [page, setPage] = useState(1);
   const [data, setData] = useState<InvoiceListData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialDocument);
 
   const generation = useRef(0);
   const load = useCallback(async () => {
@@ -448,7 +451,7 @@ export default function InvoiceCenter({
           documentId={selectedId}
           user={user}
           demoMode={demoMode}
-          onClose={() => setSelectedId(null)}
+          onClose={() => {setSelectedId(null);clearInitial();}}
           onChanged={() => {
             load();
             onToast("Central de notas fiscais atualizada.");
